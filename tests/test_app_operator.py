@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import argparse
+
 import pytest
 
 import app_operator as top_level_app_operator
@@ -83,3 +85,73 @@ def test_package_does_not_shadow_common_standard_library_modules() -> None:
 
 def test_required_top_level_entrypoint_delegates_to_package_cli() -> None:
     assert top_level_app_operator.main is app_operator.main
+
+
+def test_cli_accepts_values_validated_by_sanitizers() -> None:
+    parser = app_operator.build_parser()
+
+    args = parser.parse_args(
+        [
+            "start-dispatcher",
+            "--queue",
+            "vulcano-events-queue",
+            "--dlq",
+            "vulcano-events-dlq",
+            "--sqs-endpoint",
+            "http://localhost:4566",
+            "--wait-time",
+            "10",
+            "--url",
+            "https://collector.example/webhook",
+            "--secret",
+            "offline-test-secret",
+        ]
+    )
+
+    assert args.queue == "vulcano-events-queue"
+    assert args.dlq == "vulcano-events-dlq"
+    assert args.sqs_endpoint == "http://localhost:4566"
+    assert args.wait_time == 10
+    assert args.url == "https://collector.example/webhook"
+    assert args.secret == "offline-test-secret"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["produce-sqs", "--queue", "cola-invalida"],
+        ["produce-sqs", "--dlq", "no-es-dlq"],
+        ["start-dispatcher", "--wait-time", "0"],
+        ["start-dispatcher", "--url", "ftp://collector.example/webhook"],
+        ["start-dispatcher", "--secret", "corto"],
+    ],
+)
+def test_cli_rejects_values_rejected_by_sanitizers(arguments, capsys) -> None:
+    parser = app_operator.build_parser()
+
+    with pytest.raises(SystemExit) as result:
+        parser.parse_args(arguments)
+
+    assert result.value.code == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_cli_overrides_are_passed_to_settings_environment(monkeypatch) -> None:
+    monkeypatch.setenv("VULCANO_QUEUE_NAME", "vulcano-env-queue")
+    args = argparse.Namespace(
+        queue="vulcano-cli-queue",
+        dlq="vulcano-cli-dlq",
+        sqs_endpoint="http://localhost:4566",
+        secret="offline-test-secret",
+        wait_time=7,
+        url="https://collector.example/webhook",
+    )
+
+    environment = app_operator._environment_with_cli_overrides(args)
+
+    assert environment["VULCANO_QUEUE_NAME"] == "vulcano-cli-queue"
+    assert environment["VULCANO_DLQ_NAME"] == "vulcano-cli-dlq"
+    assert environment["VULCANO_SQS_ENDPOINT_URL"] == "http://localhost:4566"
+    assert environment["VULCANO_WEBHOOK_SECRET"] == "offline-test-secret"
+    assert environment["VULCANO_RECEIVER_WAIT_TIME_SECONDS"] == "7"
+    assert environment["VULCANO_DESTINATION_URL"] == "https://collector.example/webhook"

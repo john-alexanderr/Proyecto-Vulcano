@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import requests
@@ -21,6 +22,27 @@ from .exceptions import (
 )
 from .sanitizer import parse_secret_key, parse_webhook_url
 from .webhook_crypto import generate_signature
+
+
+def dispatch_webhook(
+    target_url: str,
+    secret: str,
+    payload_dict: Mapping[str, Any],
+) -> requests.Response:
+    """Serializa el payload, firma los bytes exactos y los entrega por POST."""
+    payload_bytes = json.dumps(payload_dict, separators=(",", ":")).encode("utf-8")
+    timestamp = int(time.time())
+    signature = generate_signature(secret, timestamp, payload_bytes)
+    headers = {
+        "Content-Type": "application/json",
+        "X-Webhook-Signature": signature,
+    }
+    return requests.post(
+        target_url,
+        data=payload_bytes,
+        headers=headers,
+        timeout=5,
+    )
 
 
 class Dispatcher:
@@ -153,4 +175,4 @@ class Dispatcher:
                 task_group.create_task(self._consume())
 
 
-__all__ = ["Dispatcher"]
+__all__ = ["Dispatcher", "dispatch_webhook"]

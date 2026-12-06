@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 import requests
 
 from vulcano_telemetry.core_sqs import QueueMessage
-from vulcano_telemetry.dispatcher import Dispatcher
+from vulcano_telemetry.dispatcher import Dispatcher, dispatch_webhook
 from vulcano_telemetry.exceptions import WebhookDeliveryError
 from vulcano_telemetry.webhook_crypto import verify_signature
 
@@ -115,3 +116,32 @@ def test_does_not_delete_a_redirect_response(event_body: bytes) -> None:
 
     assert http_client.allow_redirects is False
     assert sqs.deleted == []
+
+
+def test_dispatch_webhook_serializes_signs_and_posts(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    expected_response = object()
+
+    def fake_post(url, *, data, headers, timeout):
+        captured.update(url=url, data=data, headers=headers, timeout=timeout)
+        return expected_response
+
+    monkeypatch.setattr("vulcano_telemetry.dispatcher.requests.post", fake_post)
+    payload = {"event_id": "evt-1", "trace_id": "trace-1", "payload": {"value": 1}}
+
+    response = dispatch_webhook(
+        "https://collector.example/webhook",
+        TEST_SECRET,
+        payload,
+    )
+
+    assert response is expected_response
+    body = captured["data"]
+    assert isinstance(body, bytes)
+    assert json.loads(body) == payload
+    headers = captured["headers"]
+    assert isinstance(headers, dict)
+    assert headers["Content-Type"] == "application/json"
+    assert verify_signature(TEST_SECRET, headers["X-Webhook-Signature"], body) is True
+    assert captured["url"] == "https://collector.example/webhook"
+    assert captured["timeout"] == 5
