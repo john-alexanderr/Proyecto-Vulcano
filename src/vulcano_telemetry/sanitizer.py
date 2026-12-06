@@ -14,14 +14,16 @@ _DLQ_NAME = re.compile(r"^vulcano-[a-z0-9-]+-dlq$")
 def parse_queue_name(value: str) -> str:
     """Valida la convención de nombres de cola estándar de Vulcano definida por la consigna."""
     if not isinstance(value, str) or _QUEUE_NAME.fullmatch(value) is None:
-        raise ValueError("queue name must match ^vulcano-[a-z0-9-]+-queue$")
+        raise ValueError("el nombre de la cola debe coincidir con ^vulcano-[a-z0-9-]+-queue$")
     return value
 
 
 def parse_dlq_name(value: str) -> str:
     """Valida la convención de nombres documentada para la cola de mensajes fallidos."""
     if not isinstance(value, str) or _DLQ_NAME.fullmatch(value) is None:
-        raise ValueError("dead-letter queue name must match ^vulcano-[a-z0-9-]+-dlq$")
+        raise ValueError(
+            "el nombre de la cola de mensajes fallidos debe coincidir con ^vulcano-[a-z0-9-]+-dlq$"
+        )
     return value
 
 
@@ -35,27 +37,28 @@ def parse_queue_identifier(value: str) -> str:
 
 def parse_wait_time(value: int | str | bool) -> int:
     """Devuelve una duración de consulta larga de SQS entre 1 y 20 segundos."""
+    message = "WaitTimeSeconds debe ser un entero entre 1 y 20"
     if isinstance(value, bool):
-        raise ValueError("WaitTimeSeconds must be an integer from 1 to 20")
+        raise ValueError(message)
     try:
         parsed = int(value)
     except (TypeError, ValueError) as err:
-        raise ValueError("WaitTimeSeconds must be an integer from 1 to 20") from err
+        raise ValueError(message) from err
     if str(value) != str(parsed) or not 1 <= parsed <= 20:
-        raise ValueError("WaitTimeSeconds must be an integer from 1 to 20")
+        raise ValueError(message)
     return parsed
 
 
 def parse_webhook_url(value: str) -> str:
     """Exige una URL HTTP(S) absoluta válida, con host y sin credenciales."""
     if not isinstance(value, str) or not value or value != value.strip():
-        raise ValueError("webhook URL must be an absolute HTTP(S) URL")
+        raise ValueError("la URL del webhook debe ser una URL HTTP(S) absoluta")
     try:
         parsed = urlsplit(value)
         hostname = parsed.hostname
         _ = parsed.port
     except ValueError as err:
-        raise ValueError("webhook URL must be a valid HTTP(S) URL") from err
+        raise ValueError("la URL del webhook debe ser una URL HTTP(S) válida") from err
     if (
         parsed.scheme.lower() not in {"http", "https"}
         or not hostname
@@ -64,14 +67,14 @@ def parse_webhook_url(value: str) -> str:
         or parsed.fragment
         or any(character.isspace() or ord(character) < 32 for character in value)
     ):
-        raise ValueError("webhook URL must be an absolute HTTP(S) URL without credentials")
+        raise ValueError("la URL del webhook debe ser una URL HTTP(S) absoluta sin credenciales")
     return value
 
 
 def parse_secret_key(value: str) -> str:
     """Exige una clave de firma de al menos 16 caracteres y no vacía."""
     if not isinstance(value, str) or len(value) < 16 or value.isspace():
-        raise ValueError("webhook secret must contain at least 16 characters")
+        raise ValueError("el secreto del webhook debe tener al menos 16 caracteres")
     normalized = value.strip().casefold()
     if (
         normalized in {"your-secret-key-here", "replace-me-with-a-secret"}
@@ -81,16 +84,19 @@ def parse_secret_key(value: str) -> str:
         or "placeholder" in normalized
         or (normalized.startswith("<") and normalized.endswith(">"))
     ):
-        raise ValueError("replace the webhook-secret placeholder before starting this command")
+        raise ValueError(
+            "reemplace el valor de ejemplo (placeholder) del secreto del webhook "
+            "antes de iniciar este comando"
+        )
     return value
 
 
-def validate_queue_name(value: str, *, setting_name: str = "queue name") -> str:
+def validate_queue_name(value: str, *, setting_name: str = "nombre de cola") -> str:
     """Validador compatible que genera el error de configuración de la aplicación."""
     try:
         return parse_queue_name(value)
     except ValueError as err:
-        raise ConfigurationError(f"Invalid {setting_name}: {err}") from err
+        raise ConfigurationError(f"Valor inválido para {setting_name}: {err}") from err
 
 
 def validate_wait_time(value: int | str | bool) -> int:
@@ -106,14 +112,14 @@ def validate_http_url(value: str, *, setting_name: str = "URL") -> str:
     try:
         return parse_webhook_url(value)
     except ValueError as err:
-        raise ConfigurationError(f"Invalid {setting_name}: {err}") from err
+        raise ConfigurationError(f"Valor inválido para {setting_name}: {err}") from err
 
 
 def validate_secret(value: str | None) -> str:
     """Validador compatible para las claves HMAC configuradas."""
     try:
         if value is None:
-            raise ValueError("webhook secret must contain at least 16 characters")
+            raise ValueError("el secreto del webhook debe tener al menos 16 caracteres")
         return parse_secret_key(value)
     except ValueError as err:
         raise ConfigurationError(str(err)) from err

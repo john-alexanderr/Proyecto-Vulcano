@@ -63,12 +63,12 @@ class Dispatcher:
             )
             if not 200 <= response.status_code < 300:
                 raise requests.HTTPError(
-                    "Destination did not return a 2xx status",
+                    "El destino no devolvió un estado 2xx",
                     response=response,
                 )
             response.raise_for_status()
         except requests.RequestException as err:
-            error = WebhookDeliveryError("Configured destination did not accept the event")
+            error = WebhookDeliveryError("El destino configurado no aceptó el evento")
             error.add_note(
                 f"MessageId: {message.message_id}; WebhookId: {event.event_id}; "
                 f"TraceId: {event.trace_id}"
@@ -147,7 +147,7 @@ class Dispatcher:
     async def run_forever(self, *, worker_count: int = 2) -> None:
         """Supervisa la cantidad configurada de consumidores independientes de SQS."""
         if isinstance(worker_count, bool) or not isinstance(worker_count, int) or worker_count < 1:
-            raise ValueError("worker_count must be a positive integer")
+            raise ValueError("worker_count debe ser un entero positivo")
         async with asyncio.TaskGroup() as task_group:
             for _ in range(worker_count):
                 task_group.create_task(self._consume())

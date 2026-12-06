@@ -9,16 +9,16 @@ QUEUE_NAME="${VULCANO_QUEUE_NAME:-vulcano-events-queue}"
 DLQ_NAME="${VULCANO_DLQ_NAME:-vulcano-events-dlq}"
 VISIBILITY_TIMEOUT="${VULCANO_SQS_VISIBILITY_TIMEOUT_SECONDS:-30}"
 MAX_RECEIVE_COUNT="${VULCANO_SQS_MAX_RECEIVE_COUNT:-5}"
-: "${AWS_ACCESS_KEY_ID:?Set AWS_ACCESS_KEY_ID (use 'test' for LocalStack)}"
-: "${AWS_SECRET_ACCESS_KEY:?Set AWS_SECRET_ACCESS_KEY (use 'test' for LocalStack)}"
+: "${AWS_ACCESS_KEY_ID:?Defina AWS_ACCESS_KEY_ID (use 'test' para LocalStack)}"
+: "${AWS_SECRET_ACCESS_KEY:?Defina AWS_SECRET_ACCESS_KEY (use 'test' para LocalStack)}"
 
 if [[ ! "$VISIBILITY_TIMEOUT" =~ ^(0|[1-9][0-9]*)$ ]] || (( VISIBILITY_TIMEOUT > 43200 )); then
-  printf 'VULCANO_SQS_VISIBILITY_TIMEOUT_SECONDS must be an integer from 0 to 43200\n' >&2
+  printf 'VULCANO_SQS_VISIBILITY_TIMEOUT_SECONDS debe ser un entero entre 0 y 43200\n' >&2
   exit 2
 fi
 
 if [[ ! "$MAX_RECEIVE_COUNT" =~ ^[1-9][0-9]*$ ]]; then
-  printf 'VULCANO_SQS_MAX_RECEIVE_COUNT must be a positive integer\n' >&2
+  printf 'VULCANO_SQS_MAX_RECEIVE_COUNT debe ser un entero positivo\n' >&2
   exit 2
 fi
 
@@ -37,5 +37,5 @@ DLQ_ARN="$(aws_local sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute
 ATTRIBUTES="$(python3 -c 'import json,sys; print(json.dumps({"VisibilityTimeout": sys.argv[2], "RedrivePolicy": json.dumps({"deadLetterTargetArn": sys.argv[1], "maxReceiveCount": sys.argv[3]})}))' "$DLQ_ARN" "$VISIBILITY_TIMEOUT" "$MAX_RECEIVE_COUNT")"
 aws_local sqs set-queue-attributes --queue-url "$QUEUE_URL" --attributes "$ATTRIBUTES"
 
-printf 'Queues ready: %s (visibility=%s, redrive -> %s, maxReceiveCount=%s)\n' \
+printf 'Colas listas: %s (VisibilityTimeout=%s, redrive -> %s, maxReceiveCount=%s)\n' \
   "$QUEUE_NAME" "$VISIBILITY_TIMEOUT" "$DLQ_NAME" "$MAX_RECEIVE_COUNT"

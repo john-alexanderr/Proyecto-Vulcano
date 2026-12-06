@@ -49,29 +49,31 @@ def get_sqs_client(endpoint_url: str | None = DEFAULT_LOCALSTACK_ENDPOINT) -> An
         try:
             endpoint_host = urlsplit(endpoint_url).hostname
         except ValueError as err:
-            raise ValueError("SQS endpoint URL is invalid") from err
+            raise ValueError("la URL del endpoint de SQS es inválida") from err
         if endpoint_host in _LOCALSTACK_HOSTS:
             parameters["aws_access_key_id"] = os.environ.get("AWS_ACCESS_KEY_ID") or "test"
             parameters["aws_secret_access_key"] = os.environ.get("AWS_SECRET_ACCESS_KEY") or "test"
     try:
         return boto3.client("sqs", **parameters)
     except (ClientError, BotoCoreError) as err:
-        error = SQSConnectionError("Could not initialize the SQS client")
-        error.add_note("SQS operation: create client")
+        error = SQSConnectionError("No se pudo inicializar el cliente de SQS")
+        error.add_note("Operación SQS: crear cliente")
         raise error from err
 
 
 def _raise_sqs_error(operation: str, queue_name: str, err: Exception) -> None:
     if isinstance(err, (ReadTimeoutError, ConnectTimeoutError)):
-        error: SQSConnectionError = QueueTimeoutError(f"SQS {operation} timed out")
+        error: SQSConnectionError = QueueTimeoutError(
+            f"La operación SQS {operation} agotó el tiempo de espera"
+        )
     else:
-        error = SQSConnectionError(f"SQS {operation} failed")
-    error.add_note(f"SQS operation: {operation}; queue: {queue_name}")
+        error = SQSConnectionError(f"La operación SQS {operation} falló")
+    error.add_note(f"Operación SQS: {operation}; cola: {queue_name}")
     if isinstance(err, ClientError):
         response_error = err.response.get("Error", {})
         code = response_error.get("Code")
         if code:
-            error.add_note(f"AWS error code: {code}")
+            error.add_note(f"Código de error de AWS: {code}")
     raise error from err
 
 
@@ -98,7 +100,7 @@ def send_event(
     except (ClientError, BotoCoreError) as err:
         _raise_sqs_error("SendMessage", queue_name, err)
     except (KeyError, TypeError) as err:
-        _raise_sqs_error("SendMessage response validation", queue_name, err)
+        _raise_sqs_error("validación de la respuesta de SendMessage", queue_name, err)
 
 
 def receive_events(
@@ -118,7 +120,7 @@ def receive_events(
         or not isinstance(max_messages, int)
         or not 1 <= max_messages <= 10
     ):
-        raise ValueError("max_messages must be an integer from 1 to 10")
+        raise ValueError("max_messages debe ser un entero entre 1 y 10")
     try:
         response = client.receive_message(
             QueueUrl=queue_url,
@@ -130,12 +132,14 @@ def receive_events(
         _raise_sqs_error("ReceiveMessage", queue_name, err)
 
     if not isinstance(response, dict):
-        error = SQSConnectionError("SQS ReceiveMessage returned an invalid response")
-        error.add_note(f"SQS operation: ReceiveMessage; queue: {queue_name}")
+        error = SQSConnectionError("SQS ReceiveMessage devolvió una respuesta inválida")
+        error.add_note(f"Operación SQS: ReceiveMessage; cola: {queue_name}")
         raise error
     raw_messages = response.get("Messages", [])
     if not isinstance(raw_messages, list):
-        raise CorruptedMessageError("SQS ReceiveMessage returned an invalid message list")
+        raise CorruptedMessageError(
+            "SQS ReceiveMessage devolvió una lista de mensajes inválida"
+        )
     messages: list[QueueMessage] = []
     for raw_message in raw_messages:
         try:
@@ -148,8 +152,8 @@ def receive_events(
                 )
             )
         except (KeyError, TypeError) as err:
-            error = CorruptedMessageError("SQS returned a message without required fields")
-            error.add_note(f"SQS queue: {queue_name}")
+            error = CorruptedMessageError("SQS devolvió un mensaje sin los campos requeridos")
+            error.add_note(f"Cola SQS: {queue_name}")
             raise error from err
     return messages
 
@@ -211,7 +215,11 @@ class CoreSQS:
         except (ClientError, BotoCoreError) as err:
             _raise_sqs_error("CreateQueue/SetQueueAttributes", self.settings.queue_name, err)
         except (KeyError, TypeError) as err:
-            _raise_sqs_error("Queue setup response validation", self.settings.queue_name, err)
+            _raise_sqs_error(
+                "validación de la respuesta de configuración de colas",
+                self.settings.queue_name,
+                err,
+            )
         self._queue_urls[self.settings.queue_name] = main_url
         self._queue_urls[self.settings.dlq_name] = dead_letter_url
 
@@ -225,7 +233,7 @@ class CoreSQS:
             except (ClientError, BotoCoreError) as err:
                 _raise_sqs_error("GetQueueUrl", name, err)
             except (KeyError, TypeError) as err:
-                _raise_sqs_error("GetQueueUrl response validation", name, err)
+                _raise_sqs_error("validación de la respuesta de GetQueueUrl", name, err)
         return self._queue_urls[name]
 
     def send_event(self, body: str, event: Event) -> str:

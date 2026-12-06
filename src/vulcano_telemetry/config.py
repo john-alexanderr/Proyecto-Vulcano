@@ -35,12 +35,13 @@ def _read_integer(
     try:
         value = int(raw_value)
     except (TypeError, ValueError) as err:
-        raise ConfigurationError(f"{name} must be an integer") from err
+        raise ConfigurationError(f"{name} debe ser un entero") from err
     if str(raw_value) != str(value):
-        raise ConfigurationError(f"{name} must be an integer")
+        raise ConfigurationError(f"{name} debe ser un entero")
     if value < minimum or (maximum is not None and value > maximum):
-        limit = f"{minimum} through {maximum}" if maximum is not None else f"at least {minimum}"
-        raise ConfigurationError(f"{name} must be {limit}")
+        if maximum is not None:
+            raise ConfigurationError(f"{name} debe ser un entero entre {minimum} y {maximum}")
+        raise ConfigurationError(f"{name} debe ser un entero mayor o igual a {minimum}")
     return value
 
 
@@ -81,22 +82,24 @@ class Settings:
             except ValueError as err:
                 raise ConfigurationError(str(err)) from err
             if secret is None:
-                raise ConfigurationError("VULCANO_WEBHOOK_SECRET must be configured")
+                raise ConfigurationError("VULCANO_WEBHOOK_SECRET debe estar configurado")
         elif secret is not None and (not secret or secret.isspace()):
-            raise ConfigurationError("VULCANO_WEBHOOK_SECRET cannot be empty when provided")
+            raise ConfigurationError(
+                "VULCANO_WEBHOOK_SECRET no puede estar vacío cuando se proporciona"
+            )
 
         endpoint = environment.get("VULCANO_SQS_ENDPOINT_URL", "http://localhost:4566")
         if endpoint:
             try:
                 endpoint = parse_webhook_url(endpoint)
             except ValueError as err:
-                raise ConfigurationError(f"Invalid VULCANO_SQS_ENDPOINT_URL: {err}") from err
+                raise ConfigurationError(f"VULCANO_SQS_ENDPOINT_URL inválido: {err}") from err
         else:
             endpoint = None
 
         region = environment.get("AWS_DEFAULT_REGION", "us-east-1")
         if not region or region != region.strip():
-            raise ConfigurationError("AWS_DEFAULT_REGION must be non-empty")
+            raise ConfigurationError("AWS_DEFAULT_REGION no puede estar vacío")
 
         try:
             queue_name = parse_queue_name(
@@ -106,9 +109,9 @@ class Settings:
                 environment.get("VULCANO_DLQ_NAME", "vulcano-events-dlq")
             )
         except ValueError as err:
-            raise ConfigurationError(f"Invalid SQS queue configuration: {err}") from err
+            raise ConfigurationError(f"Configuración de colas SQS inválida: {err}") from err
         if queue_name == dlq_name:
-            raise ConfigurationError("VULCANO_QUEUE_NAME and VULCANO_DLQ_NAME must differ")
+            raise ConfigurationError("VULCANO_QUEUE_NAME y VULCANO_DLQ_NAME deben ser distintos")
 
         destination = environment.get(
             "VULCANO_DESTINATION_URL", "http://localhost:8080/webhook"
@@ -117,14 +120,16 @@ class Settings:
             try:
                 destination = parse_webhook_url(destination)
             except ValueError as err:
-                raise ConfigurationError(f"Invalid VULCANO_DESTINATION_URL: {err}") from err
+                raise ConfigurationError(f"VULCANO_DESTINATION_URL inválido: {err}") from err
 
         try:
             wait_time = parse_wait_time(
                 environment.get("VULCANO_RECEIVER_WAIT_TIME_SECONDS", "10")
             )
         except ValueError as err:
-            raise ConfigurationError(f"Invalid VULCANO_RECEIVER_WAIT_TIME_SECONDS: {err}") from err
+            raise ConfigurationError(
+                f"VULCANO_RECEIVER_WAIT_TIME_SECONDS inválido: {err}"
+            ) from err
 
         return cls(
             webhook_secret=secret,

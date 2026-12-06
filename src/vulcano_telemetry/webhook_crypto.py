@@ -17,8 +17,8 @@ def _validated_secret(secret: str) -> bytes:
     try:
         return parse_secret_key(secret).encode("utf-8")
     except ValueError as err:
-        error = WebhookSignatureError("Configured webhook secret is invalid")
-        error.add_note("VULCANO_WEBHOOK_SECRET must contain at least 16 characters")
+        error = WebhookSignatureError("El secreto del webhook configurado es inválido")
+        error.add_note("VULCANO_WEBHOOK_SECRET debe tener al menos 16 caracteres")
         raise error from err
 
 
@@ -30,9 +30,9 @@ def generate_signature(secret: str, timestamp: int, payload_bytes: bytes) -> str
         or not isinstance(timestamp, int)
         or not 0 <= timestamp <= 999_999_999_999
     ):
-        raise ValueError("timestamp must be an integer with at most 12 non-negative digits")
+        raise ValueError("timestamp debe ser un entero con como máximo 12 dígitos no negativos")
     if not isinstance(payload_bytes, bytes):
-        raise TypeError("payload_bytes must be bytes")
+        raise TypeError("payload_bytes debe ser de tipo bytes")
     timestamp_text = str(timestamp)
     signed_bytes = f"{timestamp_text}.".encode("utf-8") + payload_bytes
     digest = hmac.new(key, signed_bytes, hashlib.sha256).hexdigest()
@@ -52,31 +52,37 @@ def verify_signature(
     `WebhookTimestampError`.
     """
     if not isinstance(header_value, str):
-        raise WebhookSignatureError("Webhook signature header is missing")
+        raise WebhookSignatureError("Falta la cabecera de firma del webhook")
     try:
         header_value.encode("ascii")
     except UnicodeEncodeError as err:
-        error = WebhookSignatureError("Webhook signature header must contain ASCII only")
-        error.add_note("Header name: X-Webhook-Signature")
+        error = WebhookSignatureError(
+            "La cabecera de firma del webhook debe contener solo caracteres ASCII"
+        )
+        error.add_note("Nombre de la cabecera: X-Webhook-Signature")
         raise error from err
 
     match = _SIGNATURE_HEADER.fullmatch(header_value)
     if match is None:
-        error = WebhookSignatureError("Webhook signature header is malformed")
-        error.add_note("Expected format: t=<timestamp>,v1=<64 hexadecimal characters>")
+        error = WebhookSignatureError("La cabecera de firma del webhook está mal formada")
+        error.add_note(
+            "Formato esperado: t=<timestamp>,v1=<64 caracteres hexadecimales>"
+        )
         raise error
     timestamp_text, supplied_digest = match.groups()
     timestamp = int(timestamp_text)
     if isinstance(tolerance_sec, bool) or not isinstance(tolerance_sec, int) or tolerance_sec < 0:
-        raise ValueError("tolerance_sec must be a non-negative integer")
+        raise ValueError("tolerance_sec debe ser un entero no negativo")
     if abs(time.time() - timestamp) > tolerance_sec:
-        error = WebhookTimestampError("Webhook signature timestamp is outside the accepted window")
-        error.add_note(f"Allowed timestamp tolerance: {tolerance_sec} seconds")
+        error = WebhookTimestampError(
+            "La marca temporal de la firma del webhook está fuera de la ventana aceptada"
+        )
+        error.add_note(f"Tolerancia de marca temporal permitida: {tolerance_sec} segundos")
         raise error
 
     key = _validated_secret(secret)
     if not isinstance(payload_bytes, bytes):
-        raise TypeError("payload_bytes must be bytes")
+        raise TypeError("payload_bytes debe ser de tipo bytes")
     expected_digest = hmac.new(
         key,
         f"{timestamp_text}.".encode("utf-8") + payload_bytes,
@@ -86,8 +92,10 @@ def verify_signature(
         expected_digest.encode("ascii"),
         supplied_digest.lower().encode("ascii"),
     ):
-        error = WebhookSignatureError("Webhook signature does not match the request body")
-        error.add_note("The raw request body is used for signature validation")
+        error = WebhookSignatureError(
+            "La firma del webhook no coincide con el cuerpo de la solicitud"
+        )
+        error.add_note("La validación de la firma usa los bytes crudos de la solicitud")
         raise error
     return True
 __all__ = ["generate_signature", "verify_signature"]

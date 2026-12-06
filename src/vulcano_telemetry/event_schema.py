@@ -24,19 +24,25 @@ class Event:
 
 
 def _reject_nonfinite(value: str) -> None:
-    raise ValueError(f"Non-finite JSON number is not allowed: {value}")
+    raise ValueError(f"No se permite un número JSON no finito: {value}")
 
 
 def _validate_text_field(envelope: dict[str, Any], name: str, max_length: int) -> str:
     value = envelope.get(name)
     if not isinstance(value, str) or not value.strip() or len(value) > max_length:
-        raise CorruptedMessageError(f"Event field {name!r} must be a non-empty string")
+        raise CorruptedMessageError(
+            f"El campo {name!r} del evento debe ser una cadena no vacía"
+        )
     if any(ord(character) < 32 or ord(character) == 127 for character in value):
-        raise CorruptedMessageError(f"Event field {name!r} contains a control character")
+        raise CorruptedMessageError(
+            f"El campo {name!r} del evento contiene un carácter de control"
+        )
     try:
         value.encode("utf-8")
     except UnicodeEncodeError as err:
-        raise CorruptedMessageError(f"Event field {name!r} is not valid Unicode text") from err
+        raise CorruptedMessageError(
+            f"El campo {name!r} del evento no es texto Unicode válido"
+        ) from err
     return value
 
 
@@ -45,24 +51,30 @@ def parse_event(raw_body: bytes | str) -> Event:
     try:
         text = raw_body.decode("utf-8") if isinstance(raw_body, bytes) else raw_body
         if not isinstance(text, str):
-            raise TypeError("Event body must be bytes or text")
+            raise TypeError("El cuerpo del evento debe ser bytes o texto")
         envelope = json.loads(text, parse_constant=_reject_nonfinite)
     except (TypeError, ValueError, RecursionError) as err:
-        raise CorruptedMessageError("Request body must be valid UTF-8 JSON") from err
+        raise CorruptedMessageError(
+            "El cuerpo de la solicitud debe ser JSON UTF-8 válido"
+        ) from err
 
     if not isinstance(envelope, dict):
-        raise CorruptedMessageError("Event body must be a JSON object")
+        raise CorruptedMessageError("El cuerpo del evento debe ser un objeto JSON")
     missing = {"event_id", "event_type", "occurred_at", "trace_id", "payload"} - envelope.keys()
     if missing:
         missing_fields = ", ".join(sorted(missing))
-        raise CorruptedMessageError(f"Event envelope is missing required fields: {missing_fields}")
+        raise CorruptedMessageError(
+            f"Al sobre del evento le faltan campos requeridos: {missing_fields}"
+        )
 
     event_id = _validate_text_field(envelope, "event_id", 256)
     event_type = _validate_text_field(envelope, "event_type", 256)
     occurred_at = _validate_text_field(envelope, "occurred_at", 128)
     trace_id = _validate_text_field(envelope, "trace_id", 128)
     if _SAFE_TRACE_ID.fullmatch(trace_id) is None:
-        raise CorruptedMessageError("Event field 'trace_id' must use safe ASCII characters")
+        raise CorruptedMessageError(
+            "El campo 'trace_id' del evento debe usar caracteres ASCII seguros"
+        )
 
     return Event(
         event_id=event_id,

@@ -195,7 +195,7 @@ def configure_logging(
             backup_count=backup_count,
         )
     except OSError as err:
-        raise LoggingError("Could not initialize the JSON log file") from err
+        raise LoggingError("No se pudo inicializar el archivo de log JSON") from err
 
     file_handler.setFormatter(AsyncJSONFormatter())
     record_queue: queue.Queue[logging.LogRecord] = queue.Queue()
@@ -214,7 +214,7 @@ def configure_logging(
         active_logger.removeHandler(queue_handler)
         file_handler.close()
         active_logger.setLevel(previous_level)
-        raise LoggingError("Could not start the JSON log listener") from err
+        raise LoggingError("No se pudo iniciar el listener de logs JSON") from err
     return LoggingRuntime(
         active_logger,
         queue_handler,

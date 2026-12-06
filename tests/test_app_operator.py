@@ -25,6 +25,36 @@ def test_help_does_not_load_settings_or_start_runtime(monkeypatch, capsys) -> No
     assert output.err == ""
 
 
+def test_help_is_in_spanish_and_keeps_identifiers(capsys) -> None:
+    with pytest.raises(SystemExit) as result:
+        app_operator.main(["--help"])
+
+    assert result.value.code == 0
+    output = capsys.readouterr()
+    assert "uso:" in output.out
+    assert "argumentos posicionales" in output.out
+    assert "opciones" in output.out
+    assert "produce-sqs" in output.out
+    assert "start-receiver" in output.out
+    assert "start-dispatcher" in output.out
+
+
+def test_missing_subcommand_error_is_in_spanish(capsys) -> None:
+    with pytest.raises(SystemExit) as result:
+        app_operator.main([])
+
+    assert result.value.code == 2
+    assert "se requiere un subcomando" in capsys.readouterr().err
+
+
+def test_unknown_subcommand_error_is_in_spanish(capsys) -> None:
+    with pytest.raises(SystemExit) as result:
+        app_operator.main(["subcomando-inexistente"])
+
+    assert result.value.code == 2
+    assert "subcomando inválido" in capsys.readouterr().err
+
+
 def test_package_does_not_shadow_common_standard_library_modules() -> None:
     module_names = {
         "asyncio",

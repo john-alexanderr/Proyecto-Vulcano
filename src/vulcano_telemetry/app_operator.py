@@ -7,6 +7,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import Sequence
+from typing import NoReturn
 
 from .config import Settings
 from .core_sqs import CoreSQS
@@ -23,40 +24,90 @@ from .logging_engine import LoggingRuntime, configure_logging
 from .webhook_receiver import create_app
 
 
+class _SpanishHelpFormatter(argparse.HelpFormatter):
+    """Muestra las etiquetas estándar de argparse en español."""
+
+    def _format_usage(self, usage, actions, groups, prefix) -> str:  # type: ignore[override]
+        if prefix is None:
+            prefix = "uso: "
+        return super()._format_usage(usage, actions, groups, prefix)
+
+
+class _SpanishArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser con ayuda y errores base en español."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        kwargs.setdefault("add_help", False)
+        kwargs.setdefault("formatter_class", _SpanishHelpFormatter)
+        super().__init__(*args, **kwargs)
+        self._positionals.title = "argumentos posicionales"
+        self._optionals.title = "opciones"
+        self.add_argument(
+            "-h",
+            "--help",
+            action="help",
+            default=argparse.SUPPRESS,
+            help="mostrar esta ayuda y salir",
+        )
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: error: {message}\n")
+
+    def _check_value(self, action, value) -> None:  # type: ignore[override]
+        if isinstance(action, argparse._SubParsersAction):
+            if value not in action.choices:
+                choices = ", ".join(action.choices)
+                self.error(f"subcomando inválido: {value!r} (opciones: {choices})")
+            return
+        super()._check_value(action, value)
+
+
 def _port_number(value: str) -> int:
     try:
         port = int(value)
     except ValueError as err:
-        raise argparse.ArgumentTypeError("port must be an integer from 1 to 65535") from err
+        raise argparse.ArgumentTypeError("el puerto debe ser un entero entre 1 y 65535") from err
     if not 1 <= port <= 65_535:
-        raise argparse.ArgumentTypeError("port must be an integer from 1 to 65535")
+        raise argparse.ArgumentTypeError("el puerto debe ser un entero entre 1 y 65535")
     return port
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Crea el analizador sin leer la configuración ni iniciar recursos."""
-    parser = argparse.ArgumentParser(
+    parser = _SpanishArgumentParser(
         prog="vulcano-telemetry",
-        description="Run the signed webhook-to-SQS event pipeline.",
+        description="Ejecuta el pipeline de eventos firmados desde webhook hasta SQS.",
     )
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(
+        dest="command",
+        required=False,
+        parser_class=_SpanishArgumentParser,
+    )
 
     producer = commands.add_parser(
         "produce-sqs",
-        help="publish one validated event from --event-json or standard input",
+        help="publica un evento validado desde --event-json o la entrada estándar",
     )
     producer.add_argument(
         "--event-json",
-        help="event JSON text (read standard input when omitted)",
+        help="texto JSON del evento (lee la entrada estándar si se omite)",
     )
 
-    receiver = commands.add_parser("start-receiver", help="run the signed POST /webhook receiver")
-    receiver.add_argument("--host", default="0.0.0.0", help="HTTP bind host (default: 0.0.0.0)")
-    receiver.add_argument("--port", type=_port_number, default=8000, help="HTTP port")
+    receiver = commands.add_parser(
+        "start-receiver",
+        help="ejecuta el receptor firmado de POST /webhook",
+    )
+    receiver.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="host de escucha HTTP (predeterminado: 0.0.0.0)",
+    )
+    receiver.add_argument("--port", type=_port_number, default=8000, help="puerto HTTP")
 
     commands.add_parser(
         "start-dispatcher",
-        help="deliver queued events to the configured destination",
+        help="entrega los eventos encolados al destino configurado",
     )
     return parser
 
@@ -137,7 +188,7 @@ def _run_command(args: argparse.Namespace) -> int:
                     "WebhookId": event.event_id,
                 },
             )
-            print(f"Published SQS message {message_id}")
+            print(f"Mensaje SQS publicado: {message_id}")
             return 0
 
         if args.command == "start-receiver":
@@ -165,7 +216,12 @@ def _run_command(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Analiza primero para que la ayuda sea segura e inicia solo el entorno seleccionado."""
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.error(
+            "se requiere un subcomando: produce-sqs, start-receiver o start-dispatcher"
+        )
     try:
         return _run_command(args)
     except VulcanoError as err:
