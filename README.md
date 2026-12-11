@@ -362,25 +362,7 @@ signature_valid: False
 | DLQ con LocalStack | `1 passed` |
 | `tests/test_forensic_log.py` | `3 passed` |
 
-## 🧪 Roles de calidad y caos
-
-### Ingeniero de Simulación de Caos y Pruebas Forenses
-
-**Simulación de caos (`tests/test_chaos.py`)**
-
-- Firma alterada y clave incorrecta: respuesta `401 Unauthorized`, sin publicar en SQS.
-- Timestamp de hace una hora: `401 Unauthorized`; internamente se lanza `WebhookTimestampError`.
-- Mensaje venenoso: no se elimina; SQS lo reentrega y lo deriva a `vulcano-events-dlq` por `RedrivePolicy`.
-- La prueba de DLQ es opt-in (`VULCANO_RUN_LOCALSTACK_TESTS=1`) y usa colas aisladas con `maxReceiveCount=1` para que el redrive sea rápido; el default local documentado sigue siendo `5`.
-
-**Validación forense (`tests/test_forensic_log.py`)**
-
-- Descomprime `.log.gz` y valida timestamp UTC, `TraceId`, `MessageId`, `WebhookId`, `signature_header_present`, `signature_valid` y la presencia de `X-Webhook-Signature` (`present`/`absent`).
-- Confirma que el valor de `X-Webhook-Signature`, el secreto y el body crudo no aparecen en el log.
-- La consigna permite responder `401` o `403` para firma inválida o timestamp vencido; este contrato eligió `401` para ambos casos.
-- Los comandos exactos para reproducir estos escenarios están en [Pruebas y reproducción](#-pruebas-y-reproducción).
-
-## ✅ Cumplimiento de consigna (§3)
+## ✅ Cumplimiento 
 
 La auditoría estática recorre `src/**/*.py` y se complementa con las pruebas offline de comportamiento. El guard de excepciones se ejecuta sobre todo el código y no se relaja para ocultar hallazgos.
 
