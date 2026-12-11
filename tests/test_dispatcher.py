@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
 import pytest
@@ -263,3 +264,115 @@ def test_dispatch_webhook_rejects_non_http_urls() -> None:
             {"event_id": "evt-1"},
             http_post=fake_post,
         )
+
+
+class ScriptedReceiveSQS:
+    """Devuelve resultados según un guion: 'fail' lanza, 'empty' retorna sin mensajes."""
+
+    def __init__(self, script: list[str]) -> None:
+        self.script = list(script)
+        self.calls = 0
+
+    def receive_events(self) -> list[QueueMessage]:
+        outcome = self.script[min(self.calls, len(self.script) - 1)]
+        self.calls += 1
+        if outcome == "fail":
+            raise SQSConnectionError("transient receive failure")
+        return []
+
+    def delete_event(self, receipt_handle: str, *, queue_name: str | None = None) -> None:
+        raise AssertionError("delete_event no debería ejecutarse en estos escenarios")
+
+
+def _backoff_dispatcher(
+    sqs: ScriptedReceiveSQS, sleeps: list[float], **kwargs: object
+) -> Dispatcher:
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        await asyncio.sleep(0)
+
+    defaults: dict[str, object] = {
+        "sqs": sqs,
+        "destination_url": "https://collector.example/webhook",
+        "secret": TEST_SECRET,
+        "http_post": FakeHTTPClient().post,
+        "sleep": fake_sleep,
+    }
+    defaults.update(kwargs)
+    return Dispatcher(**defaults)  # type: ignore[arg-type]
+
+
+def test_consume_backs_off_and_survives_transient_sqs_failures() -> None:
+    sqs = ScriptedReceiveSQS(["fail", "fail", "empty"])
+    sleeps: list[float] = []
+    dispatcher = _backoff_dispatcher(sqs, sleeps)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(dispatcher.run_forever(worker_count=1))
+        while len(sleeps) < 2 and not task.done():
+            await asyncio.sleep(0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, BaseExceptionGroup):
+            await task
+
+    asyncio.run(scenario())
+
+    assert sleeps == [1.0, 2.0]
+    assert sqs.calls >= 2
+
+
+def test_consume_fails_after_max_consecutive_sqs_failures() -> None:
+    sqs = ScriptedReceiveSQS(["fail"])
+    sleeps: list[float] = []
+    dispatcher = _backoff_dispatcher(sqs, sleeps, max_consecutive_sqs_failures=3)
+
+    with pytest.raises(BaseExceptionGroup) as caught:
+        asyncio.run(dispatcher.run_forever(worker_count=1))
+
+    assert any(
+        isinstance(error, SQSConnectionError) for error in caught.value.exceptions
+    )
+    assert sleeps == [1.0, 2.0]
+
+
+def test_successful_receive_resets_the_failure_counter() -> None:
+    sqs = ScriptedReceiveSQS(["fail", "fail", "empty", "fail", "fail"])
+    sleeps: list[float] = []
+    dispatcher = _backoff_dispatcher(sqs, sleeps, max_consecutive_sqs_failures=3)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(dispatcher.run_forever(worker_count=1))
+        while len(sleeps) < 4 and not task.done():
+            await asyncio.sleep(0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, BaseExceptionGroup):
+            await task
+
+    asyncio.run(scenario())
+
+    assert sleeps == [1.0, 2.0, 1.0, 2.0]
+
+
+def test_backoff_is_capped() -> None:
+    sqs = ScriptedReceiveSQS(["fail"])
+    sleeps: list[float] = []
+    dispatcher = _backoff_dispatcher(
+        sqs,
+        sleeps,
+        max_consecutive_sqs_failures=8,
+        retry_backoff_cap_seconds=4.0,
+    )
+
+    with pytest.raises(BaseExceptionGroup):
+        asyncio.run(dispatcher.run_forever(worker_count=1))
+
+    assert sleeps == [1.0, 2.0, 4.0, 4.0, 4.0, 4.0, 4.0]
+
+
+def test_backoff_parameters_must_be_positive() -> None:
+    sqs = ScriptedReceiveSQS(["empty"])
+
+    with pytest.raises(ValueError):
+        _backoff_dispatcher(sqs, [], max_consecutive_sqs_failures=0)
+    with pytest.raises(ValueError):
+        _backoff_dispatcher(sqs, [], retry_backoff_seconds=0.0)

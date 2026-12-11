@@ -36,7 +36,7 @@ Vulcano Pay es una plataforma financiera que notifica en tiempo real eventos de 
 |---|---|
 | Receptor FastAPI | Valida HMAC-SHA256 sobre los bytes crudos del body y la ventana temporal contra replay; responde `202` solo después de encolar en `vulcano-events-queue`. |
 | Dispatcher SQS | Hace long polling de la cola, firma los bytes exactos encolados, reemite al destino y elimina el mensaje solo tras un `2xx`. |
-| Fallos y DLQ | Los fallos quedan sin eliminar para la reentrega de SQS; al alcanzar `maxReceiveCount` pasan a `vulcano-events-dlq` por `RedrivePolicy`. Los mensajes venenosos siguen el mismo camino y no existe un loop de reintentos en la aplicación. |
+| Fallos y DLQ | Las entregas fallidas no se eliminan ni se reintentan en la aplicación: SQS las reentrega y al alcanzar `maxReceiveCount` pasan a `vulcano-events-dlq` por `RedrivePolicy`. Los mensajes venenosos siguen el mismo camino. Ante errores transitorios de **recepción** SQS, cada poller aplica backoff exponencial acotado (1 s, 2 s, 4 s… tope 30 s) y solo termina tras 5 fallos consecutivos; un `delete` fallido tras una entrega exitosa se registra y el mensaje se reentrega (al-least-once). |
 | Respuestas | `202` aceptado, `401` firma o timestamp inválidos, `400` JSON inválido, `503` fallo al publicar en SQS. |
 | Observabilidad | Logs JSON no bloqueantes con `QueueHandler`/`QueueListener` y rotación Gzip. |
 

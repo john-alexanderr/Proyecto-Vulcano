@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 import requests
@@ -70,13 +70,29 @@ class Dispatcher:
         request_timeout: tuple[float, float] = (3.0, 10.0),
         http_post: Callable[..., Any] | None = None,
         logger: logging.Logger | None = None,
+        max_consecutive_sqs_failures: int = 5,
+        retry_backoff_seconds: float = 1.0,
+        retry_backoff_cap_seconds: float = 30.0,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
+        if (
+            isinstance(max_consecutive_sqs_failures, bool)
+            or not isinstance(max_consecutive_sqs_failures, int)
+            or max_consecutive_sqs_failures < 1
+        ):
+            raise ValueError("max_consecutive_sqs_failures debe ser un entero positivo")
+        if retry_backoff_seconds <= 0 or retry_backoff_cap_seconds <= 0:
+            raise ValueError("los backoffs deben ser positivos")
         self._sqs = sqs
         self._http_post = requests.post if http_post is None else http_post
         self._destination_url = parse_webhook_url(destination_url)
         self._secret = parse_secret_key(secret)
         self._request_timeout = request_timeout
         self._logger = logging.getLogger(__name__) if logger is None else logger
+        self._max_consecutive_sqs_failures = max_consecutive_sqs_failures
+        self._retry_backoff_seconds = retry_backoff_seconds
+        self._retry_backoff_cap_seconds = retry_backoff_cap_seconds
+        self._sleep = asyncio.sleep if sleep is None else sleep
 
     async def process_message(self, message: QueueMessage) -> Event:
         """Valida y reenvía los bytes sin cambios antes de confirmar el recibo."""
@@ -180,8 +196,38 @@ class Dispatcher:
         )
 
     async def _consume(self) -> None:
+        consecutive_failures = 0
         while True:
-            await self.process_next()
+            try:
+                await self.process_next()
+            except SQSConnectionError as err:
+                consecutive_failures += 1
+                if consecutive_failures >= self._max_consecutive_sqs_failures:
+                    self._logger.error(
+                        "sqs_receive_exhausted",
+                        extra={
+                            "event": "sqs_receive_exhausted",
+                            "consecutive_failures": consecutive_failures,
+                            "error": err,
+                        },
+                    )
+                    raise
+                delay = min(
+                    self._retry_backoff_seconds * 2 ** (consecutive_failures - 1),
+                    self._retry_backoff_cap_seconds,
+                )
+                self._logger.warning(
+                    "sqs_receive_backoff",
+                    extra={
+                        "event": "sqs_receive_backoff",
+                        "consecutive_failures": consecutive_failures,
+                        "retry_in_seconds": delay,
+                        "error": err,
+                    },
+                )
+                await self._sleep(delay)
+            else:
+                consecutive_failures = 0
 
     async def process_next(self) -> bool:
         """Recibe y despacha un lote de SQS sin bloquear el bucle de eventos."""
