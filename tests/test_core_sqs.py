@@ -125,6 +125,20 @@ def test_localstack_credentials_can_be_overridden_by_environment(monkeypatch) ->
     assert captured["aws_secret_access_key"] == "local-override-secret"
 
 
+def test_core_sqs_passes_configured_region_to_the_client(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_boto_client(service_name: str, **kwargs: object) -> object:
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(core_sqs.boto3, "client", fake_boto_client)
+
+    CoreSQS(Settings(aws_region="sa-east-1"))
+
+    assert captured["region_name"] == "sa-east-1"
+
+
 def test_maps_boto_queue_setup_errors_with_exception_chaining() -> None:
     error = ClientError(
         {"Error": {"Code": "ServiceUnavailable", "Message": "offline"}},

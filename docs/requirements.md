@@ -8,6 +8,8 @@ This document records the practical assignment contract for the local webhook-to
 
 The system accepts a signed event, preserves its request bytes through SQS, and delivers those same bytes to a configured destination.
 
+Production deployments use AWS SQS; LocalStack at `http://localhost:4566` is a development and test emulator only. Real AWS deployments authenticate through the standard Boto3 credential chain. The dummy `test`/`test` credentials are applied only to loopback LocalStack endpoints and must not be used against AWS.
+
 ```text
 Producer --POST /webhook--> Receiver --SendMessage--> vulcano-events-queue
                                 |                         |
@@ -82,7 +84,7 @@ On delivery success, delete the SQS message. On delivery failure, do not delete 
 
 ## 5. Package and component responsibilities
 
-The import package is `src/vulcano_telemetry/`; `src/app_operator.py` is the required top-level CLI entry point. Keep the CLI import-safe and defer clients, network connections, and logging startup until a command runs. The project targets Python 3.14; `except*` and `TaskGroup` are supported by Python 3.11+, but the project does not claim that 3.14 has been tested.
+The import package is `src/vulcano_telemetry/`; `src/app_operator.py` is the required top-level CLI entry point. Keep the CLI import-safe and defer clients, network connections, and logging startup until a command runs. The project targets Python 3.14; `ExceptionGroup` and `except*` are defined by PEP 654 and require Python 3.11 or newer, and `TaskGroup` is also available from Python 3.11. PEP 765 concerns `return`, `break`, and `continue` inside `finally` (Python 3.14) and is unrelated to this error handling. The project does not claim that 3.14 has been tested.
 
 | File | Responsibility |
 |---|---|
@@ -91,7 +93,7 @@ The import package is `src/vulcano_telemetry/`; `src/app_operator.py` is the req
 | `config.py` | Centralize validated environment parsing and defaults. Loading is deferred until after argument parsing so CLI help remains side-effect-free. |
 | `sanitizer.py` | Expose `parse_queue_name` (`^vulcano-[a-z0-9-]+-queue$`), `parse_wait_time` (1–20), `parse_webhook_url` (HTTP(S) with host), and `parse_secret_key` (at least 16 characters). These parsers validate config/CLI input; secrets are never accepted as CLI arguments. The DLQ has its separate `-dlq` parser to preserve its documented name. |
 | `event_schema.py` | Validate UTF-8 JSON and the required event envelope without changing the source body; enforce a bounded safe `trace_id`. |
-| `core_sqs.py` | Expose `get_sqs_client(endpoint_url)`, `send_event`, `receive_events`, and explicit `delete_event`. Use synchronous Boto3, the default LocalStack endpoint, `us-east-1`, LocalStack-only `test`/`test` credentials with environment overrides, message attributes, and SQS `RedrivePolicy`. Catch `ClientError` and `BotoCoreError`, chain causes, and attach safe operation context with `add_note()`. |
+| `core_sqs.py` | Expose `get_sqs_client(endpoint_url, *, region_name=None)`, `send_event`, `receive_events`, and explicit `delete_event`. Use synchronous Boto3, the default LocalStack endpoint, an explicit region or `AWS_DEFAULT_REGION` or else `us-east-1`, LocalStack-only `test`/`test` credentials with environment overrides, message attributes, and SQS `RedrivePolicy`. Catch `ClientError` and `BotoCoreError`, chain causes, and attach safe operation context with `add_note()`. |
 | `webhook_crypto.py` | Expose the rubric's exact `generate_signature` and `verify_signature` APIs; sign exact raw bytes, parse strictly, enforce timestamp tolerance, and compare in constant time. |
 | `webhook_receiver.py` | Receive the HTTP request, validate its raw body and signature, publish to SQS, and apply the selected HTTP contract. |
 | `dispatcher.py` | Run concurrent asynchronous SQS pollers, use `asyncio.to_thread` for Boto3 and `TaskGroup` for task supervision, preserve body bytes, and delete only after a successful destination response. |
@@ -100,7 +102,7 @@ The import package is `src/vulcano_telemetry/`; `src/app_operator.py` is the req
 | `tests/` | Hold offline unit/failure/forensic tests and opt-in LocalStack integration/chaos tests. |
 | `requirements.txt` | Pin boto3, botocore, FastAPI, Uvicorn, requests, pytest, and supporting test/development dependencies. |
 
-Boto3 is synchronous, not an async client. The async receiver and dispatcher use `asyncio.to_thread` for Boto3 operations. Typed `except*` handlers classify `WebhookSignatureError`, `WebhookTimestampError`, `SQSConnectionError`, and `WebhookDeliveryError` raised within task groups.
+Boto3 is synchronous, not an async client. The async receiver and dispatcher use `asyncio.to_thread` for Boto3 operations. Typed `except*` handlers classify `WebhookSignatureError`, `WebhookTimestampError`, `CorruptedMessageError`, `SQSConnectionError`, and `WebhookDeliveryError` raised within task groups.
 
 ## 6. Destination and security
 
@@ -120,7 +122,7 @@ Use `QueueHandler` to keep request/worker threads from waiting on file formattin
 
 Context fields may be absent when they do not apply. Serialize exception type, nested `ExceptionGroup` members, causes, and `add_note()` details recursively, but omit exception messages and tracebacks to avoid leaking raw bodies, credentials, or usable signatures.
 
-Write the active log to `VULCANO_LOG_PATH`; rotate at exactly 2 MiB and keep three gzip-compressed backups. Compress each archive to a temporary file in the same directory, then rename the completed gzip file atomically so readers never see a partial archive.
+Write the active log to `VULCANO_LOG_PATH`; rotate before the next record would exceed 2 MiB, so the active file and every archive stay at or below 2 MiB, and keep three gzip-compressed backups. Compress each archive to a temporary file in the same directory, then rename the completed gzip file atomically so readers never see a partial archive.
 
 ## 8. Configuration defaults
 
@@ -150,7 +152,7 @@ Offline tests should cover:
 
 | Test area | Required evidence |
 |---|---|
-| CLI/configuration | Queue, wait-time, URL, and configured-secret validation; `--help` has no network connection or unexpected log output. |
+| CLI/configuration | Queue, wait-time, URL, and environment-only configured-secret validation; the CLI rejects `--secret`, so the secret comes only from `VULCANO_WEBHOOK_SECRET`; `--help` has no network connection or unexpected log output. |
 | Signature | Valid, invalid, missing, and stale timestamps; signing uses the exact raw request bytes. |
 | Chaos | Altered body and wrong key return `401`; a one-hour-old signature returns `401`. |
 | Request validation | Invalid JSON or an incomplete event envelope returns `400` and never enqueues a message. |
@@ -158,7 +160,7 @@ Offline tests should cover:
 | HTTP/SQS | `202` only after successful publish and `503` on publish failure. |
 | Logging | JSON schema and UTC timestamp validation, signature-status fields without signature contents, gzip archive decompression, and atomic archive naming. |
 
-`tests/test_forensic_log.py` verifies UTC fields, process/thread context, TraceId/MessageId/WebhookId, signature presence only, recursive exception notes, and gzip decompression. LocalStack integration tests cover queue creation, publish/receive/delete, redrive configuration, and a poison receipt reaching the DLQ. They are marked `localstack` and run only when `VULCANO_RUN_LOCALSTACK_TESTS=1`. If opted in, they must fail visibly when required operations fail; they must not catch-and-skip arbitrary exceptions. They use isolated queues and test-specific settings to keep redrive practical, without changing or misrepresenting the documented local defaults. The `<100 ms` figure is a measurement target for a defined test and environment, not a universal latency guarantee.
+`tests/test_forensic_log.py` verifies UTC fields, process/thread context, TraceId/MessageId/WebhookId, signature presence only, recursive exception notes, and gzip decompression. LocalStack integration tests cover queue creation, publish/receive/delete, redrive configuration, and a poison receipt reaching the DLQ. They are marked `localstack` and run only when `VULCANO_RUN_LOCALSTACK_TESTS=1`. If opted in, they must fail visibly when required operations fail; they must not catch-and-skip arbitrary exceptions. They use isolated queues and test-specific settings to keep redrive practical, without changing or misrepresenting the documented local defaults.
 
 ## 10. Explicit exclusions
 

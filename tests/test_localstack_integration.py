@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -30,8 +31,9 @@ def test_localstack_queue_setup_publish_receive_delete(localstack_sqs_factory) -
         QueueUrl=sqs.get_queue_url(settings.queue_name),
         AttributeNames=["RedrivePolicy", "VisibilityTimeout"],
     )["Attributes"]
-    redrive_policy = queue_attributes["RedrivePolicy"]
-    assert settings.dlq_name in redrive_policy
+    redrive_policy = json.loads(queue_attributes["RedrivePolicy"])
+    assert settings.dlq_name in redrive_policy["deadLetterTargetArn"]
+    assert redrive_policy["maxReceiveCount"] == str(settings.max_receive_count)
     assert queue_attributes["VisibilityTimeout"] == str(settings.visibility_timeout_seconds)
 
 

@@ -39,10 +39,16 @@ class QueueMessage:
     queue_name: str
 
 
-def get_sqs_client(endpoint_url: str | None = DEFAULT_LOCALSTACK_ENDPOINT) -> Any:
+def get_sqs_client(
+    endpoint_url: str | None = DEFAULT_LOCALSTACK_ENDPOINT,
+    *,
+    region_name: str | None = None,
+) -> Any:
     """Crea un cliente síncrono de SQS y usa credenciales ficticias solo con LocalStack."""
+    if region_name is None:
+        region_name = os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
     parameters: dict[str, object] = {
-        "region_name": os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+        "region_name": region_name,
     }
     if endpoint_url is not None:
         parameters["endpoint_url"] = endpoint_url
@@ -182,7 +188,11 @@ class CoreSQS:
         parse_queue_name(settings.queue_name)
         parse_dlq_name(settings.dlq_name)
         parse_wait_time(settings.receiver_wait_time_seconds)
-        self._client = get_sqs_client(settings.sqs_endpoint_url) if client is None else client
+        self._client = (
+            get_sqs_client(settings.sqs_endpoint_url, region_name=settings.aws_region)
+            if client is None
+            else client
+        )
         self._queue_urls: dict[str, str] = {}
 
     def ensure_queues(self) -> None:

@@ -53,3 +53,50 @@ def test_queued_json_logging_schema_and_gzip_rotation(tmp_path: Path) -> None:
     assert {"timestamp", "level", "event", "message"} <= active_record.keys()
     assert {"process", "threadName"} <= active_record.keys()
     assert active_record["timestamp"].endswith("Z")
+
+
+def test_root_logger_captures_uvicorn_records(tmp_path: Path) -> None:
+    log_path = tmp_path / "root-runtime.jsonl"
+    runtime = configure_logging(str(log_path), backup_count=3)
+    try:
+        logging.getLogger("uvicorn.error").info(
+            "uvicorn started",
+            extra={"event": "uvicorn_started"},
+        )
+    finally:
+        runtime.close()
+
+    with log_path.open(encoding="utf-8") as active_log:
+        record = json.loads(active_log.readline())
+
+    assert record["event"] == "uvicorn_started"
+    assert record["message"] == "uvicorn started"
+
+
+def test_rotation_keeps_requested_gzip_backups_without_temporary_files(
+    tmp_path: Path,
+) -> None:
+    log_path = tmp_path / "rotation.jsonl"
+    logger = logging.getLogger(f"vulcano-rotation-{tmp_path.name}")
+    runtime = configure_logging(
+        str(log_path),
+        max_bytes=1,
+        backup_count=3,
+        logger=logger,
+    )
+    try:
+        for index in range(6):
+            logger.info(
+                "rotation record",
+                extra={"event": "rotation_record", "index": index},
+            )
+    finally:
+        runtime.close()
+
+    for suffix in (".1.gz", ".2.gz", ".3.gz"):
+        archive_path = tmp_path / f"rotation.jsonl{suffix}"
+        assert archive_path.exists()
+        with gzip.open(archive_path, "rt", encoding="utf-8") as archive:
+            assert json.loads(archive.readline())["event"] == "rotation_record"
+    assert not (tmp_path / "rotation.jsonl.4.gz").exists()
+    assert not list(tmp_path.glob("*.tmp"))

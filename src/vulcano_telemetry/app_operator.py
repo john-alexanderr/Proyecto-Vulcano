@@ -25,7 +25,6 @@ from .logging_engine import LoggingRuntime, configure_logging
 from .sanitizer import (
     parse_dlq_name,
     parse_queue_name,
-    parse_secret_key,
     parse_wait_time,
     parse_webhook_url,
 )
@@ -109,13 +108,6 @@ def _webhook_url(value: str) -> str:
         raise argparse.ArgumentTypeError(str(err)) from err
 
 
-def _secret_key(value: str) -> str:
-    try:
-        return parse_secret_key(value)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(str(err)) from err
-
-
 def _add_queue_options(parser: argparse.ArgumentParser) -> None:
     """Incorpora los sanitizadores de colas y endpoint al parser."""
     parser.add_argument(
@@ -170,12 +162,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="host de escucha HTTP (predeterminado: 0.0.0.0)",
     )
     receiver.add_argument("--port", type=_port_number, default=8000, help="puerto HTTP")
-    receiver.add_argument(
-        "--secret",
-        type=_secret_key,
-        default=None,
-        help="secreto HMAC de al menos 16 caracteres (por defecto: VULCANO_WEBHOOK_SECRET)",
-    )
     _add_queue_options(receiver)
 
     dispatcher = commands.add_parser(
@@ -196,12 +182,6 @@ def build_parser() -> argparse.ArgumentParser:
             "segundos de long polling entre 1 y 20 "
             "(por defecto: VULCANO_RECEIVER_WAIT_TIME_SECONDS)"
         ),
-    )
-    dispatcher.add_argument(
-        "--secret",
-        type=_secret_key,
-        default=None,
-        help="secreto HMAC de al menos 16 caracteres (por defecto: VULCANO_WEBHOOK_SECRET)",
     )
     _add_queue_options(dispatcher)
     return parser
@@ -256,7 +236,6 @@ def _environment_with_cli_overrides(args: argparse.Namespace) -> dict[str, str]:
         "VULCANO_QUEUE_NAME": getattr(args, "queue", None),
         "VULCANO_DLQ_NAME": getattr(args, "dlq", None),
         "VULCANO_SQS_ENDPOINT_URL": getattr(args, "sqs_endpoint", None),
-        "VULCANO_WEBHOOK_SECRET": getattr(args, "secret", None),
         "VULCANO_RECEIVER_WAIT_TIME_SECONDS": getattr(args, "wait_time", None),
         "VULCANO_DESTINATION_URL": getattr(args, "url", None),
     }
@@ -276,7 +255,7 @@ def _run_command(args: argparse.Namespace) -> int:
     )
     logging_runtime: LoggingRuntime | None = None
     sqs: CoreSQS | None = None
-    logger = logging.getLogger("vulcano_telemetry")
+    logger = logging.getLogger()
     try:
         logging_runtime = configure_logging(
             settings.log_path,

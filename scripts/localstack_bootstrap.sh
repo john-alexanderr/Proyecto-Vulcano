@@ -17,8 +17,8 @@ if [[ ! "$VISIBILITY_TIMEOUT" =~ ^(0|[1-9][0-9]*)$ ]] || (( VISIBILITY_TIMEOUT >
   exit 2
 fi
 
-if [[ ! "$MAX_RECEIVE_COUNT" =~ ^[1-9][0-9]*$ ]]; then
-  printf 'VULCANO_SQS_MAX_RECEIVE_COUNT debe ser un entero positivo\n' >&2
+if [[ ! "$MAX_RECEIVE_COUNT" =~ ^[1-9][0-9]*$ ]] || (( MAX_RECEIVE_COUNT > 1000 )); then
+  printf 'VULCANO_SQS_MAX_RECEIVE_COUNT debe ser un entero entre 1 y 1000\n' >&2
   exit 2
 fi
 

@@ -118,6 +118,46 @@ def test_returns_401_for_stale_timestamp(
     assert sqs.published == []
 
 
+def test_invalid_signature_with_invalid_json_returns_401_without_enqueueing() -> None:
+    sqs = FakeSQS()
+    client = _client(sqs)
+    body = b"{ invalid json"
+
+    response = client.post(
+        "/webhook",
+        content=body,
+        headers={"X-Webhook-Signature": f"t={int(time.time())},v1=" + "0" * 64},
+    )
+
+    assert response.status_code == 401
+    assert sqs.published == []
+
+
+def test_invalid_signature_and_stale_timestamp_responses_are_identical(
+    event_body: bytes,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr("vulcano_telemetry.webhook_crypto.time.time", lambda: FIXED_TIMESTAMP)
+    sqs = FakeSQS()
+    client = _client(sqs)
+
+    invalid = client.post(
+        "/webhook",
+        content=event_body,
+        headers={"X-Webhook-Signature": f"t={FIXED_TIMESTAMP},v1=" + "0" * 64},
+    )
+    stale_signature = generate_signature(TEST_SECRET, FIXED_TIMESTAMP - 301, event_body)
+    stale = client.post(
+        "/webhook",
+        content=event_body,
+        headers={"X-Webhook-Signature": stale_signature},
+    )
+
+    assert invalid.status_code == stale.status_code == 401
+    assert invalid.content == stale.content
+    assert sqs.published == []
+
+
 def test_returns_400_after_authentication_for_invalid_json() -> None:
     sqs = FakeSQS()
     client = _client(sqs)

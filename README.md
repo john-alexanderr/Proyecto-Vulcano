@@ -28,16 +28,30 @@
 
 Vulcano Pay recibe eventos de pago mediante webhooks, verifica su autenticidad y los encola para que un worker los entregue a un destino configurado. LocalStack emula SQS durante el desarrollo, mientras que los logs JSON se escriben de forma no bloqueante y se archivan comprimidos con Gzip.
 
+## 🏦 Contexto de producción
 
+Vulcano Pay es una plataforma financiera que notifica en tiempo real eventos de pago y liquidación a terceros —pasarelas de pago, bancos socios y clientes corporativos— mediante webhooks HTTP. En producción, **AWS SQS** desacopla la recepción de la emisión para absorber picos de tráfico sin perder notificaciones; en desarrollo y pruebas, **LocalStack** emula AWS en `http://localhost:4566` con las mismas colas.
+
+| Componente | Responsabilidad |
+|---|---|
+| Receptor FastAPI | Valida HMAC-SHA256 sobre los bytes crudos del body y la ventana temporal contra replay; responde `202` solo después de encolar en `vulcano-events-queue`. |
+| Dispatcher SQS | Hace long polling de la cola, firma los bytes exactos encolados, reemite al destino y elimina el mensaje solo tras un `2xx`. |
+| Fallos y DLQ | Los fallos quedan sin eliminar para la reentrega de SQS; al alcanzar `maxReceiveCount` pasan a `vulcano-events-dlq` por `RedrivePolicy`. Los mensajes venenosos siguen el mismo camino y no existe un loop de reintentos en la aplicación. |
+| Respuestas | `202` aceptado, `401` firma o timestamp inválidos, `400` JSON inválido, `503` fallo al publicar en SQS. |
+| Observabilidad | Logs JSON no bloqueantes con `QueueHandler`/`QueueListener` y rotación Gzip. |
+
+El secreto HMAC se configura **solo** por entorno (`VULCANO_WEBHOOK_SECRET`); la CLI no acepta `--secret`.
 
 ## 🧭 Contenido
 
+- [Contexto de producción](#-contexto-de-producción)
 - [Arquitectura](#-arquitectura)
 - [Contratos principales](#-contratos-principales)
 - [Inicio rápido](#-inicio-rápido)
 - [CLI](#-cli)
 - [Configuración](#-configuración)
 - [Pruebas](#-pruebas)
+- [Roles de calidad y caos](#-roles-de-calidad-y-caos)
 - [Estructura del proyecto](#-estructura-del-proyecto)
 - [Alcance y mejora futura](#-alcance-y-mejora-futura)
 
@@ -60,6 +74,8 @@ flowchart LR
 ```
 
 La separación entre el receptor y el worker permite aceptar la notificación sin realizar la entrega externa dentro de la misma solicitud HTTP. Boto3 es síncrono: sus llamadas se ejecutan en hilos de trabajo; `asyncio.TaskGroup` supervisa los pollers del dispatcher.
+
+> **Nota sobre versiones:** `ExceptionGroup` y `except*` corresponden a **PEP 654** y requieren Python 3.11 o superior. **PEP 765** trata sobre `return`, `break` y `continue` dentro de `finally` (Python 3.14) y no está relacionado con el manejo de errores de este proyecto.
 
 ## 🔐 Contratos principales
 
@@ -109,7 +125,7 @@ python3.14 -m venv .venv
 cp .env.example .env
 ```
 
-Editá `.env` y reemplazá `VULCANO_WEBHOOK_SECRET` por una clave local segura. El ejemplo incluye `test/test` únicamente para LocalStack; **no uses esos valores para AWS real**.
+Editá `.env` y reemplazá `VULCANO_WEBHOOK_SECRET` por una clave local segura. La CLI no acepta `--secret`: el secreto se toma únicamente de `VULCANO_WEBHOOK_SECRET` en el entorno. El ejemplo incluye `test/test` únicamente para LocalStack; **no uses esos valores para AWS real**.
 
 Exportá las variables en la terminal:
 
@@ -183,7 +199,7 @@ header = f"t={timestamp},v1={signature}"
 | `VULCANO_RECEIVER_WAIT_TIME_SECONDS` | `10` | Long polling, válido entre 1 y 20 segundos. |
 | `VULCANO_DESTINATION_URL` | `http://localhost:8080/webhook` | Destino fuera del mensaje SQS. |
 | `VULCANO_TOLERANCE_SEC` | `300` | Tolerancia temporal de la firma. |
-| `VULCANO_LOG_PATH` | `logs/vulcano_events.log` | Archivo activo de logs JSON. |
+| `VULCANO_LOG_PATH` | `logs/vulcano-telemetry.jsonl` | Archivo activo de logs JSON. |
 
 Las variables de cola y destino se validan antes de iniciar cada comando. Para destinos distintos por cliente, se debe resolver un identificador mediante configuración confiable; no se debe aceptar una URL arbitraria incluida en un evento.
 
@@ -191,7 +207,7 @@ Las variables de cola y destino se validan antes de iniciar cada comando. Para d
 
 Los logs se envían a disco exclusivamente a través de `QueueHandler` y `QueueListener`. Cada línea JSON incluye timestamp ISO 8601 UTC, nivel, evento, mensaje, proceso e hilo; agrega `TraceId`, `MessageId` y `WebhookId` cuando corresponda. Las excepciones se serializan recursivamente con sus grupos y notas.
 
-El sistema **no registra** el body, secretos ni el valor utilizable de `X-Webhook-Signature`: solo registra si la firma estuvo presente y si pasó la validación. Los logs rotan a los 2 MiB, conservan tres respaldos y comprimen cada archivo `.gz` mediante un temporal y un renombrado atómico.
+El sistema **no registra** el body, secretos ni el valor utilizable de `X-Webhook-Signature`: solo registra si la firma estuvo presente y si pasó la validación. Los logs rotan antes de superar los 2 MiB, conservan tres respaldos y comprimen cada archivo `.gz` mediante un temporal y un renombrado atómico.
 
 ## 🧪 Pruebas
 
@@ -209,6 +225,23 @@ VULCANO_RUN_LOCALSTACK_TESTS=1 .venv/bin/pytest -m localstack
 ```
 
 Incluyen firma alterada, clave incorrecta, timestamp de una hora, mensajes venenosos y llegada a la DLQ, además de validación JSON UTC y descompresión Gzip. Si se opta por ejecutar las pruebas LocalStack y el servicio no está disponible, la prueba debe fallar visiblemente; no se silencian errores.
+
+## 🧪 Roles de calidad y caos
+
+### Ingeniero de Simulación de Caos y Pruebas Forenses
+
+**Simulación de caos (`tests/test_chaos.py`)**
+
+- Firma alterada y clave incorrecta: respuesta `401 Unauthorized`, sin publicar en SQS.
+- Timestamp de hace una hora: `401 Unauthorized`; internamente se lanza `WebhookTimestampError`.
+- Mensaje venenoso: no se elimina; SQS lo reentrega y lo deriva a `vulcano-events-dlq` por `RedrivePolicy`.
+- La prueba de DLQ es opt-in (`VULCANO_RUN_LOCALSTACK_TESTS=1`) y usa colas aisladas con `maxReceiveCount=1` para que el redrive sea rápido; el default local documentado sigue siendo `5`.
+
+**Validación forense (`tests/test_forensic_log.py`)**
+
+- Descomprime `.gz` y valida timestamp UTC, `TraceId`, `MessageId`, `WebhookId`, `signature_header_present` y `signature_valid`.
+- Confirma que el valor de `X-Webhook-Signature`, el secreto y el body crudo no aparecen en el log.
+- No existe `403 Forbidden`: el contrato del proyecto devuelve `401` para firma inválida o timestamp vencido.
 
 ## 🗂️ Estructura del proyecto
 

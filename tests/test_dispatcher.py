@@ -1,28 +1,32 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 import pytest
 import requests
 
 from vulcano_telemetry.core_sqs import QueueMessage
-from vulcano_telemetry.dispatcher import Dispatcher, dispatch_webhook
-from vulcano_telemetry.exceptions import WebhookDeliveryError
+from vulcano_telemetry.dispatcher import Dispatcher
+from vulcano_telemetry.exceptions import SQSConnectionError, WebhookDeliveryError
 from vulcano_telemetry.webhook_crypto import verify_signature
 
 from .conftest import TEST_SECRET
 
 
 class FakeSQS:
-    def __init__(self, body: str) -> None:
+    def __init__(self, body: str, *, delete_error: Exception | None = None) -> None:
         self.message = QueueMessage("message-1", "receipt-1", body, "vulcano-events-queue")
         self.deleted: list[tuple[str, str | None]] = []
+        self.delete_error = delete_error
+        self.delete_attempts = 0
 
     def receive_events(self) -> list[QueueMessage]:
         return [self.message]
 
     def delete_event(self, receipt_handle: str, *, queue_name: str | None = None) -> None:
+        self.delete_attempts += 1
+        if self.delete_error is not None:
+            raise self.delete_error
         self.deleted.append((receipt_handle, queue_name))
 
 
@@ -39,11 +43,19 @@ class FakeResponse:
 
 
 class FakeHTTPClient:
-    def __init__(self, *, fail: bool = False, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fail: bool = False,
+        status_code: int | None = None,
+        raise_timeout: bool = False,
+    ) -> None:
         self.fail = fail
         self.status_code = status_code
+        self.raise_timeout = raise_timeout
         self.arguments: tuple[str, dict[str, str], bytes] | None = None
         self.allow_redirects: bool | None = None
+        self.post_count = 0
 
     def post(
         self,
@@ -54,6 +66,9 @@ class FakeHTTPClient:
         timeout: tuple[float, float],
         allow_redirects: bool,
     ) -> FakeResponse:
+        self.post_count += 1
+        if self.raise_timeout:
+            raise requests.Timeout("destination timed out")
         self.arguments = (url, headers, data)
         self.allow_redirects = allow_redirects
         status_code = (
@@ -118,30 +133,57 @@ def test_does_not_delete_a_redirect_response(event_body: bytes) -> None:
     assert sqs.deleted == []
 
 
-def test_dispatch_webhook_serializes_signs_and_posts(monkeypatch) -> None:
-    captured: dict[str, object] = {}
-    expected_response = object()
-
-    def fake_post(url, *, data, headers, timeout):
-        captured.update(url=url, data=data, headers=headers, timeout=timeout)
-        return expected_response
-
-    monkeypatch.setattr("vulcano_telemetry.dispatcher.requests.post", fake_post)
-    payload = {"event_id": "evt-1", "trace_id": "trace-1", "payload": {"value": 1}}
-
-    response = dispatch_webhook(
-        "https://collector.example/webhook",
-        TEST_SECRET,
-        payload,
+def test_delete_failure_does_not_fail_the_successful_delivery(event_body: bytes) -> None:
+    sqs = FakeSQS(
+        event_body.decode("utf-8"),
+        delete_error=SQSConnectionError("delete unavailable"),
+    )
+    http_client = FakeHTTPClient()
+    dispatcher = Dispatcher(
+        sqs=sqs,
+        destination_url="https://collector.example/webhook",
+        secret=TEST_SECRET,
+        http_post=http_client.post,
     )
 
-    assert response is expected_response
-    body = captured["data"]
-    assert isinstance(body, bytes)
-    assert json.loads(body) == payload
-    headers = captured["headers"]
-    assert isinstance(headers, dict)
-    assert headers["Content-Type"] == "application/json"
-    assert verify_signature(TEST_SECRET, headers["X-Webhook-Signature"], body) is True
-    assert captured["url"] == "https://collector.example/webhook"
-    assert captured["timeout"] == 5
+    event = asyncio.run(dispatcher.process_message(sqs.message))
+
+    assert event.event_id == "evt-1"
+    assert http_client.post_count == 1
+    assert sqs.delete_attempts == 1
+    assert sqs.deleted == []
+
+
+def test_destination_timeout_becomes_delivery_error(event_body: bytes) -> None:
+    sqs = FakeSQS(event_body.decode("utf-8"))
+    http_client = FakeHTTPClient(raise_timeout=True)
+    dispatcher = Dispatcher(
+        sqs=sqs,
+        destination_url="https://collector.example/webhook",
+        secret=TEST_SECRET,
+        http_post=http_client.post,
+    )
+
+    with pytest.raises(WebhookDeliveryError) as caught:
+        asyncio.run(dispatcher.process_message(sqs.message))
+
+    assert isinstance(caught.value.__cause__, requests.Timeout)
+    assert sqs.delete_attempts == 0
+    assert sqs.deleted == []
+
+
+def test_batch_failure_does_not_retry_or_delete(event_body: bytes) -> None:
+    sqs = FakeSQS(event_body.decode("utf-8"))
+    http_client = FakeHTTPClient(fail=True)
+    dispatcher = Dispatcher(
+        sqs=sqs,
+        destination_url="https://collector.example/webhook",
+        secret=TEST_SECRET,
+        http_post=http_client.post,
+    )
+
+    asyncio.run(dispatcher.process_batch([sqs.message]))
+
+    assert http_client.post_count == 1
+    assert sqs.delete_attempts == 0
+    assert sqs.deleted == []

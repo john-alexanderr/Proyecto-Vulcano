@@ -103,8 +103,6 @@ def test_cli_accepts_values_validated_by_sanitizers() -> None:
             "10",
             "--url",
             "https://collector.example/webhook",
-            "--secret",
-            "offline-test-secret",
         ]
     )
 
@@ -113,7 +111,6 @@ def test_cli_accepts_values_validated_by_sanitizers() -> None:
     assert args.sqs_endpoint == "http://localhost:4566"
     assert args.wait_time == 10
     assert args.url == "https://collector.example/webhook"
-    assert args.secret == "offline-test-secret"
 
 
 @pytest.mark.parametrize(
@@ -123,7 +120,6 @@ def test_cli_accepts_values_validated_by_sanitizers() -> None:
         ["produce-sqs", "--dlq", "no-es-dlq"],
         ["start-dispatcher", "--wait-time", "0"],
         ["start-dispatcher", "--url", "ftp://collector.example/webhook"],
-        ["start-dispatcher", "--secret", "corto"],
     ],
 )
 def test_cli_rejects_values_rejected_by_sanitizers(arguments, capsys) -> None:
@@ -136,8 +132,30 @@ def test_cli_rejects_values_rejected_by_sanitizers(arguments, capsys) -> None:
     assert "error:" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("command", ["start-receiver", "start-dispatcher"])
+def test_cli_rejects_secret_argument(command, capsys) -> None:
+    parser = app_operator.build_parser()
+
+    with pytest.raises(SystemExit) as result:
+        parser.parse_args([command, "--secret", "offline-test-secret"])
+
+    assert result.value.code == 2
+    assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["start-receiver", "start-dispatcher"])
+def test_subcommand_help_does_not_offer_secret(command, capsys) -> None:
+    with pytest.raises(SystemExit) as result:
+        app_operator.main([command, "--help"])
+
+    assert result.value.code == 0
+    output = capsys.readouterr()
+    assert "--secret" not in output.out
+
+
 def test_cli_overrides_are_passed_to_settings_environment(monkeypatch) -> None:
     monkeypatch.setenv("VULCANO_QUEUE_NAME", "vulcano-env-queue")
+    monkeypatch.setenv("VULCANO_WEBHOOK_SECRET", "environment-secret")
     args = argparse.Namespace(
         queue="vulcano-cli-queue",
         dlq="vulcano-cli-dlq",
@@ -152,6 +170,6 @@ def test_cli_overrides_are_passed_to_settings_environment(monkeypatch) -> None:
     assert environment["VULCANO_QUEUE_NAME"] == "vulcano-cli-queue"
     assert environment["VULCANO_DLQ_NAME"] == "vulcano-cli-dlq"
     assert environment["VULCANO_SQS_ENDPOINT_URL"] == "http://localhost:4566"
-    assert environment["VULCANO_WEBHOOK_SECRET"] == "offline-test-secret"
+    assert environment["VULCANO_WEBHOOK_SECRET"] == "environment-secret"
     assert environment["VULCANO_RECEIVER_WAIT_TIME_SECONDS"] == "7"
     assert environment["VULCANO_DESTINATION_URL"] == "https://collector.example/webhook"
