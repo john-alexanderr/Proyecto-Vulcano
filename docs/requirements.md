@@ -35,7 +35,7 @@ The request body is a JSON event envelope containing at least:
 |---|---|
 | `event_id` | Event identity for correlation. It is not an exactly-once or deduplication guarantee. |
 | `event_type` | Event kind. |
-| `occurred_at` | Event occurrence timestamp. |
+| `occurred_at` | Event occurrence timestamp in ISO-8601 format with an explicit timezone (for example, `2026-01-02T03:04:05Z` or `2026-01-02T03:04:05-03:00`). |
 | `trace_id` | Correlation across receiver, queue, worker, and destination. |
 | `payload` | Event-specific data. |
 
@@ -118,7 +118,7 @@ Boto3 is synchronous, not an async client. The async receiver and dispatcher use
 
 Use `QueueHandler` to keep request/worker threads from waiting on file formatting and I/O, and a `QueueListener` to write JSON records. Each record uses a UTC ISO-8601 timestamp and includes the required fields from this project schema:
 
-`timestamp`, `level`, `event`, `message`, `process`, and `threadName` are required. Add `TraceId`, `MessageId`, `WebhookId`, `signature_header_present`, and `signature_valid` when applicable; signature status fields record presence and validation outcome only.
+`timestamp`, `level`, `event`, `message`, `process`, and `threadName` are required. Add `TraceId`, `MessageId`, `WebhookId`, `signature_header_present`, `signature_valid`, and a literal `X-Webhook-Signature` field with value `present` or `absent` when applicable; signature status fields record presence and validation outcome only, and the literal field never contains the signature contents.
 
 Context fields may be absent when they do not apply. Serialize exception type, nested `ExceptionGroup` members, causes, and `add_note()` details recursively, but omit exception messages and tracebacks to avoid leaking raw bodies, credentials, or usable signatures.
 
@@ -140,7 +140,7 @@ Write the active log to `VULCANO_LOG_PATH`; rotate before the next record would 
 | `VULCANO_DESTINATION_URL` | `http://localhost:8080/webhook` | Local destination example; configure outside the message. |
 | `VULCANO_TOLERANCE_SEC` | `300` | Timestamp tolerance. |
 | `VULCANO_MAX_BODY_BYTES` | `1048576` | Request body limit; the receiver answers `413` before authentication when exceeded (declared length or streamed bytes). |
-| `VULCANO_LOG_PATH` | `logs/vulcano-telemetry.jsonl` | Active JSON log. |
+| `VULCANO_LOG_PATH` | `logs/vulcano_events.log` | Active JSON log. |
 | Log rotation | 2 MiB | Fixed rubric value. |
 | Gzip backup count | `3` | Fixed rubric value. |
 | Destination HTTP timeout | connect `3` s / read `10` s | Explicit per-request timeout; a timeout is one failed receipt, not an internal retry. |
@@ -156,12 +156,12 @@ Offline tests should cover:
 | CLI/configuration | Queue, wait-time, URL, and environment-only configured-secret validation; the CLI rejects `--secret`, so the secret comes only from `VULCANO_WEBHOOK_SECRET`; `--help` has no network connection or unexpected log output. |
 | Signature | Valid, invalid, missing, and stale timestamps; signing uses the exact raw request bytes. |
 | Chaos | Altered body and wrong key return `401`; a one-hour-old signature returns `401`. |
-| Request validation | Invalid JSON or an incomplete event envelope returns `400` and never enqueues a message. |
+| Request validation | Invalid JSON or an incomplete event envelope returns `400` and never enqueues a message; `occurred_at` rejects naive timestamps, non-timestamps, and impossible dates. |
 | Rejection | Invalid signature and stale-timestamp requests never enqueue a message. |
 | HTTP/SQS | `202` only after successful publish and `503` on publish failure. |
-| Logging | JSON schema and UTC timestamp validation, signature-status fields without signature contents, gzip archive decompression, and atomic archive naming. |
+| Logging | JSON schema and UTC timestamp validation, signature-status fields plus the literal `X-Webhook-Signature` presence (`present`/`absent`) without signature contents, `.log.gz` archive decompression, and atomic archive naming. |
 
-`tests/test_forensic_log.py` verifies UTC fields, process/thread context, TraceId/MessageId/WebhookId, signature presence only, recursive exception notes, and gzip decompression. LocalStack integration tests cover queue creation, publish/receive/delete, redrive configuration, and a poison receipt reaching the DLQ. They are marked `localstack` and run only when `VULCANO_RUN_LOCALSTACK_TESTS=1`. If opted in, they must fail visibly when required operations fail; they must not catch-and-skip arbitrary exceptions. They use isolated queues and test-specific settings to keep redrive practical, without changing or misrepresenting the documented local defaults.
+`tests/test_forensic_log.py` verifies UTC fields, process/thread context, TraceId/MessageId/WebhookId, the literal `X-Webhook-Signature` presence (`present`/`absent`) and signature status only, recursive exception notes, and `.log.gz` decompression. LocalStack integration tests cover queue creation, publish/receive/delete, redrive configuration, and a poison receipt reaching the DLQ. They are marked `localstack` and run only when `VULCANO_RUN_LOCALSTACK_TESTS=1`. If opted in, they must fail visibly when required operations fail; they must not catch-and-skip arbitrary exceptions. They use isolated queues and test-specific settings to keep redrive practical, without changing or misrepresenting the documented local defaults.
 
 ## 10. Explicit exclusions
 

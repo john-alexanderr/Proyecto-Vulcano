@@ -200,7 +200,7 @@ header = f"t={timestamp},v1={signature}"
 | `VULCANO_DESTINATION_URL` | `http://localhost:8080/webhook` | Destino fuera del mensaje SQS. |
 | `VULCANO_TOLERANCE_SEC` | `300` | Tolerancia temporal de la firma. |
 | `VULCANO_MAX_BODY_BYTES` | `1048576` | Tamaño máximo del body del webhook; se rechaza con `413` antes de autenticar. |
-| `VULCANO_LOG_PATH` | `logs/vulcano-telemetry.jsonl` | Archivo activo de logs JSON. |
+| `VULCANO_LOG_PATH` | `logs/vulcano_events.log` | Archivo activo de logs JSON. |
 
 Las variables de cola y destino se validan antes de iniciar cada comando. Para destinos distintos por cliente, se debe resolver un identificador mediante configuración confiable; no se debe aceptar una URL arbitraria incluida en un evento.
 
@@ -208,7 +208,7 @@ Las variables de cola y destino se validan antes de iniciar cada comando. Para d
 
 Los logs se envían a disco exclusivamente a través de `QueueHandler` y `QueueListener`. Cada línea JSON incluye timestamp ISO 8601 UTC, nivel, evento, mensaje, proceso e hilo; agrega `TraceId`, `MessageId` y `WebhookId` cuando corresponda. Las excepciones se serializan recursivamente con sus grupos y notas.
 
-El sistema **no registra** el body, secretos ni el valor utilizable de `X-Webhook-Signature`: solo registra si la firma estuvo presente y si pasó la validación. Los logs rotan antes de superar los 2 MiB, conservan tres respaldos y comprimen cada archivo `.gz` mediante un temporal y un renombrado atómico.
+El sistema **no registra** el body, secretos ni el valor utilizable de `X-Webhook-Signature`: registra la presencia literal del header en el campo `X-Webhook-Signature` con los valores `present` o `absent` (nunca el valor de la firma), junto con `signature_header_present` y `signature_valid`. Los logs rotan antes de superar los 2 MiB, conservan tres respaldos y comprimen cada archivo `.log.gz` mediante un temporal y un renombrado atómico.
 
 ## 🧪 Pruebas
 
@@ -240,9 +240,22 @@ Incluyen firma alterada, clave incorrecta, timestamp de una hora, mensajes venen
 
 **Validación forense (`tests/test_forensic_log.py`)**
 
-- Descomprime `.gz` y valida timestamp UTC, `TraceId`, `MessageId`, `WebhookId`, `signature_header_present` y `signature_valid`.
+- Descomprime `.log.gz` y valida timestamp UTC, `TraceId`, `MessageId`, `WebhookId`, `signature_header_present`, `signature_valid` y la presencia de `X-Webhook-Signature` (`present`/`absent`).
 - Confirma que el valor de `X-Webhook-Signature`, el secreto y el body crudo no aparecen en el log.
-- No existe `403 Forbidden`: el contrato del proyecto devuelve `401` para firma inválida o timestamp vencido.
+- La consigna permite responder `401` o `403` para firma inválida o timestamp vencido; este contrato eligió `401` para ambos casos.
+
+## ✅ Cumplimiento de consigna (§3)
+
+La auditoría estática recorre `src/**/*.py` y se complementa con las pruebas offline de comportamiento. El guard de excepciones se ejecuta sobre todo el código y no se relaja para ocultar hallazgos.
+
+| Criterio | Implementación y evidencia | Guard test |
+|---|---|---|
+| Excepciones seguras | Las excepciones de dominio heredan de `Exception` (`vulcano_telemetry/exceptions.py`) y no hay `except` bare, capturas directas de `BaseException` ni bloques `except: pass`. | `test_runtime_avoids_broad_exception_catches_and_finally_control_flow`; `test_custom_exceptions_inherit_exception_not_baseexception` |
+| PEP 765 | El guard recorre todos los `finally` y rechaza `return`, `break` y `continue`; la auditoría no encontró ocurrencias. | `test_runtime_avoids_broad_exception_catches_and_finally_control_flow` |
+| Endpoint LocalStack configurable | `Settings.sqs_endpoint_url` se carga desde `VULCANO_SQS_ENDPOINT_URL` (`config.py`) y llega a `boto3.client` mediante `get_sqs_client` (`core_sqs.py`). | `test_boto3_uses_configurable_localstack_endpoint` |
+| HMAC sobre bytes crudos | `receive_webhook` verifica `raw_body` antes de `parse_event` (`webhook_receiver.py`); la comparación usa `hmac.compare_digest` (`webhook_crypto.py`). | `test_hmac_uses_raw_bytes_compare_digest_before_json_parsing` |
+| I/O de logs desacoplado | El logger recibe `AsyncQueueHandler`; `QueueListener` posee el handler de archivo (`logging_engine.py`). Ningún otro módulo instancia handlers de archivo directamente. | `test_log_disk_io_is_configured_through_queue_handler_and_listener` |
+| Fecha ISO 8601 UTC | `AsyncJSONFormatter` usa `datetime.fromtimestamp(..., tz=timezone.utc)`, `isoformat` y sufijo `Z` (`logging_engine.py`). | `test_log_timestamps_are_iso_8601_utc` |
 
 ## 🗂️ Estructura del proyecto
 
