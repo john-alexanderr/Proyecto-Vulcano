@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 import requests
 
 from vulcano_telemetry.core_sqs import QueueMessage
-from vulcano_telemetry.dispatcher import Dispatcher
+from vulcano_telemetry.dispatcher import Dispatcher, dispatch_webhook
 from vulcano_telemetry.exceptions import SQSConnectionError, WebhookDeliveryError
 from vulcano_telemetry.webhook_crypto import verify_signature
 
@@ -187,3 +188,78 @@ def test_batch_failure_does_not_retry_or_delete(event_body: bytes) -> None:
     assert http_client.post_count == 1
     assert sqs.delete_attempts == 0
     assert sqs.deleted == []
+
+
+def _capture_post() -> tuple[dict[str, object], object]:
+    captured: dict[str, object] = {}
+
+    def fake_post(
+        url: str,
+        *,
+        data: bytes,
+        headers: dict[str, str],
+        timeout: tuple[float, float],
+        allow_redirects: bool,
+    ) -> FakeResponse:
+        captured.update(
+            url=url,
+            data=data,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=allow_redirects,
+        )
+        return FakeResponse(202)
+
+    return captured, fake_post
+
+
+def test_dispatch_webhook_signs_exact_serialized_bytes() -> None:
+    captured, fake_post = _capture_post()
+    payload = {"amount": 350.0, "status": "COMPLETED"}
+
+    response = dispatch_webhook(
+        "https://collector.example/webhook",
+        TEST_SECRET,
+        payload,
+        trace_id="trace-9",
+        http_post=fake_post,
+    )
+
+    assert response.status_code == 202
+    expected_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    assert captured["url"] == "https://collector.example/webhook"
+    assert captured["data"] == expected_bytes
+    assert captured["allow_redirects"] is False
+    assert captured["timeout"] == (3.0, 10.0)
+    headers = captured["headers"]
+    assert headers["Content-Type"] == "application/json"
+    assert headers["X-Trace-Id"] == "trace-9"
+    assert verify_signature(TEST_SECRET, headers["X-Webhook-Signature"], expected_bytes) is True
+
+
+def test_dispatch_webhook_omits_trace_header_when_not_supplied() -> None:
+    captured, fake_post = _capture_post()
+
+    dispatch_webhook(
+        "https://collector.example/webhook",
+        TEST_SECRET,
+        {"event_id": "evt-1"},
+        http_post=fake_post,
+    )
+
+    headers = captured["headers"]
+    assert isinstance(headers, dict)
+    assert "X-Trace-Id" not in headers
+    assert "X-Webhook-Signature" in headers
+
+
+def test_dispatch_webhook_rejects_non_http_urls() -> None:
+    _, fake_post = _capture_post()
+
+    with pytest.raises(ValueError):
+        dispatch_webhook(
+            "ftp://collector.example/webhook",
+            TEST_SECRET,
+            {"event_id": "evt-1"},
+            http_post=fake_post,
+        )

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import requests
@@ -21,6 +22,40 @@ from .exceptions import (
 )
 from .sanitizer import parse_secret_key, parse_webhook_url
 from .webhook_crypto import generate_signature
+
+
+def dispatch_webhook(
+    target_url: str,
+    secret: str,
+    payload_dict: Mapping[str, Any],
+    *,
+    trace_id: str | None = None,
+    timeout: tuple[float, float] = (3.0, 10.0),
+    http_post: Callable[..., Any] | None = None,
+) -> Any:
+    """Serializa el payload, firma los bytes exactos y los entrega con el contrato principal.
+
+    Usa la misma política que `Dispatcher.process_message`: cabecera
+    `X-Webhook-Signature` con `t=<timestamp>,v1=<hex>`, `X-Trace-Id` cuando se
+    aporta, timeouts explícitos y sin seguir redirecciones.
+    """
+    url = parse_webhook_url(target_url)
+    post = requests.post if http_post is None else http_post
+    payload_bytes = json.dumps(payload_dict, separators=(",", ":")).encode("utf-8")
+    signature = generate_signature(secret, int(time.time()), payload_bytes)
+    headers = {
+        "Content-Type": "application/json",
+        "X-Webhook-Signature": signature,
+    }
+    if trace_id is not None:
+        headers["X-Trace-Id"] = trace_id
+    return post(
+        url,
+        data=payload_bytes,
+        headers=headers,
+        timeout=timeout,
+        allow_redirects=False,
+    )
 
 
 class Dispatcher:
@@ -165,4 +200,4 @@ class Dispatcher:
                 task_group.create_task(self._consume())
 
 
-__all__ = ["Dispatcher"]
+__all__ = ["Dispatcher", "dispatch_webhook"]
