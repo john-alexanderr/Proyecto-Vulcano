@@ -1,5 +1,17 @@
 <div align="center">
 
+## 🎥 Defensa del proyecto
+
+[![▶️ Ver los videos de defensa](https://img.shields.io/badge/%E2%96%B6%EF%B8%8F%20VER%20LOS%20VIDEOS%20DE%20DEFENSA-FF0000?style=for-the-badge&logo=googledrive&logoColor=white)](https://drive.google.com/drive/u/3/folders/1rDFdAHbBhI5RSkYE1CJYVVU0i8Wk5yF5)
+
+**Demo en vivo · Arquitectura · Decisiones de diseño**
+
+---
+
+</div>
+
+<div align="center">
+
 # 🌋 Vulcano Pay
 
 ### TP-2 · Sistema de procesamiento de eventos
