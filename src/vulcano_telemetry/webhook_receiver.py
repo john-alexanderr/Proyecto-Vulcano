@@ -32,10 +32,11 @@ async def _read_bounded_body(request: Request, limit: int) -> bytes | None:
     declared = request.headers.get("content-length")
     if declared is not None:
         try:
-            if int(declared) > limit:
-                return None
+            exceeds_limit = int(declared) > limit
         except ValueError:
-            pass  # cabecera inválida: el streaming la refuerza igual
+            exceeds_limit = False  # cabecera inválida: el streaming la refuerza igual
+        if exceeds_limit:
+            return None
     chunks: list[bytes] = []
     total = 0
     async for chunk in request.stream():

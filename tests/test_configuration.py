@@ -15,7 +15,7 @@ def test_uses_documented_defaults_without_loading_runtime_resources() -> None:
     assert settings.max_receive_count == 5
     assert settings.receiver_wait_time_seconds == 10
     assert settings.sqs_endpoint_url == "http://localhost:4566"
-    assert settings.log_path == "logs/vulcano-telemetry.jsonl"
+    assert settings.log_path == "logs/vulcano_events.log"
     assert settings.log_rotation_bytes == 2 * 1024 * 1024
     assert settings.log_backup_count == 3
     assert settings.max_body_bytes == 1024 * 1024

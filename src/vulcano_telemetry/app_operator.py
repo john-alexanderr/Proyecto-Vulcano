@@ -12,7 +12,7 @@ from typing import NoReturn
 
 from .config import Settings
 from .core_sqs import CoreSQS
-from .dispatcher import Dispatcher
+from .dispatcher import Dispatcher, dispatch_webhook
 from .event_schema import parse_event
 from .exceptions import (
     SQSConnectionError,
@@ -319,6 +319,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except VulcanoError as err:
         print(f"vulcano-telemetry: {err}", file=sys.stderr)
         return 1
+
+
+__all__ = ["build_parser", "dispatch_webhook", "main"]
 
 
 if __name__ == "__main__":

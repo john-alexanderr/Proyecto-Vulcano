@@ -87,6 +87,14 @@ def test_required_top_level_entrypoint_delegates_to_package_cli() -> None:
     assert top_level_app_operator.main is app_operator.main
 
 
+def test_operator_module_reexports_dispatch_webhook() -> None:
+    from vulcano_telemetry.app_operator import dispatch_webhook
+    from vulcano_telemetry.dispatcher import dispatch_webhook as dispatcher_dispatch_webhook
+
+    assert dispatch_webhook is dispatcher_dispatch_webhook
+    assert callable(dispatch_webhook)
+
+
 def test_cli_accepts_values_validated_by_sanitizers() -> None:
     parser = app_operator.build_parser()
 

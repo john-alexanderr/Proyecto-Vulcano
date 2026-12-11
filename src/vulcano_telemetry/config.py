@@ -62,7 +62,7 @@ class Settings:
     receiver_wait_time_seconds: int = 10
     destination_url: str = "http://localhost:8080/webhook"
     tolerance_seconds: int = 300
-    log_path: str = "logs/vulcano-telemetry.jsonl"
+    log_path: str = "logs/vulcano_events.log"
     log_rotation_bytes: int = LOG_ROTATION_BYTES
     log_backup_count: int = LOG_BACKUP_COUNT
     max_body_bytes: int = MAX_BODY_BYTES
@@ -161,7 +161,7 @@ class Settings:
                 300,
                 minimum=0,
             ),
-            log_path=environment.get("VULCANO_LOG_PATH", "logs/vulcano-telemetry.jsonl"),
+            log_path=environment.get("VULCANO_LOG_PATH", "logs/vulcano_events.log"),
             log_rotation_bytes=LOG_ROTATION_BYTES,
             log_backup_count=LOG_BACKUP_COUNT,
             max_body_bytes=_read_integer(

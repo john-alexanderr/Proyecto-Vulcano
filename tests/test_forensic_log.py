@@ -11,7 +11,7 @@ from vulcano_telemetry.logging_engine import GzipRotatingFileHandler, configure_
 
 
 def test_forensic_json_has_utc_context_and_safe_nested_exception_data(tmp_path: Path) -> None:
-    log_path = tmp_path / "forensic.jsonl"
+    log_path = tmp_path / "forensic.log"
     logger = logging.getLogger(f"forensic-{tmp_path.name}")
     runtime = configure_logging(
         str(log_path),
@@ -51,7 +51,7 @@ def test_forensic_json_has_utc_context_and_safe_nested_exception_data(tmp_path: 
     finally:
         runtime.close()
 
-    archive_path = tmp_path / "forensic.jsonl.1.gz"
+    archive_path = tmp_path / "forensic.log.1.gz"
     with gzip.open(archive_path, "rt", encoding="utf-8") as archive:
         serialized = archive.readline()
     record = json.loads(serialized)
@@ -62,6 +62,7 @@ def test_forensic_json_has_utc_context_and_safe_nested_exception_data(tmp_path: 
     assert record["MessageId"] == "message-forensic"
     assert record["WebhookId"] == "webhook-forensic"
     assert record["signature_header_present"] is True
+    assert record["X-Webhook-Signature"] == "present"
     assert record["signature_valid"] is False
     assert record["process"] > 0
     assert record["threadName"]
@@ -78,9 +79,25 @@ def test_forensic_json_has_utc_context_and_safe_nested_exception_data(tmp_path: 
 
 
 def test_logging_rotation_defaults_match_rubric(tmp_path: Path) -> None:
-    handler = GzipRotatingFileHandler(str(tmp_path / "defaults.jsonl"))
+    handler = GzipRotatingFileHandler(str(tmp_path / "defaults.log"))
     try:
         assert handler.maxBytes == 2 * 1024 * 1024
         assert handler.backupCount == 3
     finally:
         handler.close()
+
+
+def test_signature_header_present_false_is_serialized_as_absent(tmp_path: Path) -> None:
+    log_path = tmp_path / "absent.log"
+    logger = logging.getLogger(f"absent-{tmp_path.name}")
+    runtime = configure_logging(str(log_path), logger=logger)
+    try:
+        logger.info(
+            "missing signature",
+            extra={"event": "missing_signature", "signature_header_present": False},
+        )
+    finally:
+        runtime.close()
+
+    record = json.loads(log_path.read_text(encoding="utf-8"))
+    assert record["X-Webhook-Signature"] == "absent"

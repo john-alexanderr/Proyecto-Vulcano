@@ -83,6 +83,9 @@ class AsyncJSONFormatter(logging.Formatter):
                 elif isinstance(value, (str, int, float, bool)):
                     document[output_name] = value
                 break
+        presence = getattr(record, "signature_header_present", None)
+        if presence is not None:
+            document["X-Webhook-Signature"] = "present" if presence else "absent"
         if record.exc_info and isinstance(record.exc_info[1], BaseException):
             document["exception"] = _serialize_exception(record.exc_info[1])
         return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
