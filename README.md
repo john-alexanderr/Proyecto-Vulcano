@@ -199,6 +199,7 @@ header = f"t={timestamp},v1={signature}"
 | `VULCANO_RECEIVER_WAIT_TIME_SECONDS` | `10` | Long polling, válido entre 1 y 20 segundos. |
 | `VULCANO_DESTINATION_URL` | `http://localhost:8080/webhook` | Destino fuera del mensaje SQS. |
 | `VULCANO_TOLERANCE_SEC` | `300` | Tolerancia temporal de la firma. |
+| `VULCANO_MAX_BODY_BYTES` | `1048576` | Tamaño máximo del body del webhook; se rechaza con `413` antes de autenticar. |
 | `VULCANO_LOG_PATH` | `logs/vulcano-telemetry.jsonl` | Archivo activo de logs JSON. |
 
 Las variables de cola y destino se validan antes de iniciar cada comando. Para destinos distintos por cliente, se debe resolver un identificador mediante configuración confiable; no se debe aceptar una URL arbitraria incluida en un evento.

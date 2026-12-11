@@ -139,6 +139,7 @@ Write the active log to `VULCANO_LOG_PATH`; rotate before the next record would 
 | `VULCANO_RECEIVER_WAIT_TIME_SECONDS` | `10` | Long-poll wait; worker receives one message per call. |
 | `VULCANO_DESTINATION_URL` | `http://localhost:8080/webhook` | Local destination example; configure outside the message. |
 | `VULCANO_TOLERANCE_SEC` | `300` | Timestamp tolerance. |
+| `VULCANO_MAX_BODY_BYTES` | `1048576` | Request body limit; the receiver answers `413` before authentication when exceeded (declared length or streamed bytes). |
 | `VULCANO_LOG_PATH` | `logs/vulcano-telemetry.jsonl` | Active JSON log. |
 | Log rotation | 2 MiB | Fixed rubric value. |
 | Gzip backup count | `3` | Fixed rubric value. |

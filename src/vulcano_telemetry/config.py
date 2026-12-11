@@ -21,6 +21,7 @@ from .sanitizer import (
 
 LOG_ROTATION_BYTES = 2 * 1024 * 1024
 LOG_BACKUP_COUNT = 3
+MAX_BODY_BYTES = 1024 * 1024
 
 
 def _read_integer(
@@ -64,6 +65,7 @@ class Settings:
     log_path: str = "logs/vulcano-telemetry.jsonl"
     log_rotation_bytes: int = LOG_ROTATION_BYTES
     log_backup_count: int = LOG_BACKUP_COUNT
+    max_body_bytes: int = MAX_BODY_BYTES
 
     @classmethod
     def from_env(
@@ -162,4 +164,10 @@ class Settings:
             log_path=environment.get("VULCANO_LOG_PATH", "logs/vulcano-telemetry.jsonl"),
             log_rotation_bytes=LOG_ROTATION_BYTES,
             log_backup_count=LOG_BACKUP_COUNT,
+            max_body_bytes=_read_integer(
+                environment,
+                "VULCANO_MAX_BODY_BYTES",
+                MAX_BODY_BYTES,
+                minimum=1,
+            ),
         )

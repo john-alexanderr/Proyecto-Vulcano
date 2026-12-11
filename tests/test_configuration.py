@@ -18,6 +18,17 @@ def test_uses_documented_defaults_without_loading_runtime_resources() -> None:
     assert settings.log_path == "logs/vulcano-telemetry.jsonl"
     assert settings.log_rotation_bytes == 2 * 1024 * 1024
     assert settings.log_backup_count == 3
+    assert settings.max_body_bytes == 1024 * 1024
+
+
+def test_max_body_bytes_is_configurable_and_validated() -> None:
+    settings = Settings.from_env(environ={"VULCANO_MAX_BODY_BYTES": "2048"})
+    assert settings.max_body_bytes == 2048
+
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(environ={"VULCANO_MAX_BODY_BYTES": "0"})
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(environ={"VULCANO_MAX_BODY_BYTES": "uno"})
 
 
 def test_requires_a_non_placeholder_secret_only_for_secret_commands() -> None:

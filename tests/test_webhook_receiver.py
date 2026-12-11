@@ -34,6 +34,48 @@ def _signature(body: bytes) -> str:
     return generate_signature(TEST_SECRET, int(time.time()), body)
 
 
+def test_returns_413_for_oversized_body_before_authentication() -> None:
+    sqs = FakeSQS()
+    settings = Settings(webhook_secret=TEST_SECRET, max_body_bytes=64)
+    client = TestClient(create_app(settings=settings, sqs=sqs))
+    body = b"x" * 65
+
+    response = client.post(
+        "/webhook",
+        content=body,
+        headers={"X-Webhook-Signature": _signature(body)},
+    )
+
+    assert response.status_code == 413
+    assert sqs.published == []
+
+
+def test_streamed_body_without_content_length_is_also_limited() -> None:
+    sqs = FakeSQS()
+    settings = Settings(webhook_secret=TEST_SECRET, max_body_bytes=64)
+    client = TestClient(create_app(settings=settings, sqs=sqs))
+
+    response = client.post("/webhook", content=iter([b"x" * 32, b"x" * 33]))
+
+    assert response.status_code == 413
+    assert sqs.published == []
+
+
+def test_body_within_limit_is_still_accepted(event_body: bytes) -> None:
+    sqs = FakeSQS()
+    settings = Settings(webhook_secret=TEST_SECRET, max_body_bytes=4096)
+    client = TestClient(create_app(settings=settings, sqs=sqs))
+
+    response = client.post(
+        "/webhook",
+        content=event_body,
+        headers={"X-Webhook-Signature": _signature(event_body)},
+    )
+
+    assert response.status_code == 202
+    assert len(sqs.published) == 1
+
+
 def test_accepts_only_after_successful_publish_and_preserves_json(event_body: bytes) -> None:
     sqs = FakeSQS()
     client = _client(sqs)

@@ -21,6 +21,31 @@ from .sanitizer import parse_secret_key
 from .webhook_crypto import verify_signature
 
 
+async def _read_bounded_body(request: Request, limit: int) -> bytes | None:
+    """Lee el cuerpo hasta `limit` bytes; devuelve None si lo excede.
+
+    Rechaza antes de autenticar para no buferar cuerpos arbitrariamente
+    grandes de remitentes no verificados. Un Content-Length declarado se
+    chequea primero; un cuerpo chunked o una cabecera mentirosa se frenan
+    durante el streaming.
+    """
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > limit:
+                return None
+        except ValueError:
+            pass  # cabecera inválida: el streaming la refuerza igual
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def create_app(
     *,
     settings: Settings,
@@ -41,7 +66,16 @@ def create_app(
 
     @app.post("/webhook", status_code=status.HTTP_202_ACCEPTED)
     async def receive_webhook(request: Request) -> Response:
-        raw_body = await request.body()
+        raw_body = await _read_bounded_body(request, settings.max_body_bytes)
+        if raw_body is None:
+            log.warning(
+                "webhook_body_too_large",
+                extra={
+                    "event": "webhook_body_too_large",
+                    "max_body_bytes": settings.max_body_bytes,
+                },
+            )
+            raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE)
         signature_headers = request.headers.getlist("X-Webhook-Signature")
         signature_header = signature_headers[0] if len(signature_headers) == 1 else None
         header_present = bool(signature_headers)
