@@ -32,6 +32,20 @@ class FakeSQS:
         self.deleted.append((receipt_handle, queue_name))
 
 
+class FakeBatchSQS:
+    def __init__(self, messages: list[QueueMessage]) -> None:
+        self.messages = messages
+        self.deleted: list[tuple[str, str | None]] = []
+        self.delete_attempts = 0
+
+    def receive_events(self) -> list[QueueMessage]:
+        return self.messages
+
+    def delete_event(self, receipt_handle: str, *, queue_name: str | None = None) -> None:
+        self.delete_attempts += 1
+        self.deleted.append((receipt_handle, queue_name))
+
+
 class FakeResponse:
     def __init__(self, status_code: int, *, fail: bool = False) -> None:
         self.status_code = status_code
@@ -189,6 +203,75 @@ def test_batch_failure_does_not_retry_or_delete(event_body: bytes) -> None:
     assert http_client.post_count == 1
     assert sqs.delete_attempts == 0
     assert sqs.deleted == []
+
+
+def test_empty_poll_returns_false_without_http_or_delete() -> None:
+    sqs = FakeBatchSQS([])
+    http_client = FakeHTTPClient()
+    dispatcher = Dispatcher(
+        sqs=sqs,
+        destination_url="https://collector.example/webhook",
+        secret=TEST_SECRET,
+        http_post=http_client.post,
+    )
+
+    received = asyncio.run(dispatcher.process_next())
+
+    assert received is False
+    assert http_client.post_count == 0
+    assert sqs.delete_attempts == 0
+    assert sqs.deleted == []
+
+
+def test_empty_batch_is_a_noop() -> None:
+    sqs = FakeBatchSQS([])
+    http_client = FakeHTTPClient()
+    dispatcher = Dispatcher(
+        sqs=sqs,
+        destination_url="https://collector.example/webhook",
+        secret=TEST_SECRET,
+        http_post=http_client.post,
+    )
+
+    result = asyncio.run(dispatcher.process_batch([]))
+
+    assert result is None
+    assert http_client.post_count == 0
+    assert sqs.delete_attempts == 0
+    assert sqs.deleted == []
+
+
+def test_mixed_batch_delivers_valid_message_and_keeps_corrupted_one(
+    event_body: bytes,
+) -> None:
+    valid_message = QueueMessage(
+        "message-valid",
+        "receipt-valid",
+        event_body.decode("utf-8"),
+        "vulcano-events-queue",
+    )
+    corrupted_message = QueueMessage(
+        "message-corrupted",
+        "receipt-corrupted",
+        "not-json",
+        "vulcano-events-queue",
+    )
+    sqs = FakeBatchSQS([valid_message, corrupted_message])
+    http_client = FakeHTTPClient()
+    dispatcher = Dispatcher(
+        sqs=sqs,
+        destination_url="https://collector.example/webhook",
+        secret=TEST_SECRET,
+        http_post=http_client.post,
+    )
+
+    asyncio.run(dispatcher.process_batch([valid_message, corrupted_message]))
+
+    assert http_client.post_count == 1
+    assert http_client.arguments is not None
+    assert http_client.arguments[2] == event_body
+    assert sqs.delete_attempts == 1
+    assert sqs.deleted == [("receipt-valid", "vulcano-events-queue")]
 
 
 def _capture_post() -> tuple[dict[str, object], object]:
