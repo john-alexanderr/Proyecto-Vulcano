@@ -50,7 +50,7 @@ El secreto HMAC se configura **solo** por entorno (`VULCANO_WEBHOOK_SECRET`); la
 - [Inicio rápido](#-inicio-rápido)
 - [CLI](#-cli)
 - [Configuración](#-configuración)
-- [Pruebas](#-pruebas)
+- [Pruebas y reproducción](#-pruebas-y-reproducción)
 - [Roles de calidad y caos](#-roles-de-calidad-y-caos)
 - [Estructura del proyecto](#-estructura-del-proyecto)
 - [Alcance y mejora futura](#-alcance-y-mejora-futura)
@@ -210,22 +210,157 @@ Los logs se envían a disco exclusivamente a través de `QueueHandler` y `QueueL
 
 El sistema **no registra** el body, secretos ni el valor utilizable de `X-Webhook-Signature`: registra la presencia literal del header en el campo `X-Webhook-Signature` con los valores `present` o `absent` (nunca el valor de la firma), junto con `signature_header_present` y `signature_valid`. Los logs rotan antes de superar los 2 MiB, conservan tres respaldos y comprimen cada archivo `.log.gz` mediante un temporal y un renombrado atómico.
 
-## 🧪 Pruebas
+## 🧪 Pruebas y reproducción
 
-Pruebas unitarias y offline:
+Todos los comandos se ejecutan desde la raíz del repositorio y asumen el entorno del [Inicio rápido](#-inicio-rápido). Para las pruebas con LocalStack, el servicio debe estar activo en `http://localhost:4566` con SQS habilitado.
+
+### ⚡ Suite completa
 
 ```bash
 .venv/bin/ruff check src tests
-.venv/bin/pytest -m "not localstack"
+.venv/bin/pytest -q -m "not localstack"
 ```
 
-Pruebas de integración/caos con LocalStack (optativas):
+Resultado esperado: `All checks passed!` y `110 passed, 3 deselected`. Los 3 deseleccionados son las pruebas que requieren LocalStack.
+
+### 💥 Simulación de caos
+
+Los tres casos offline no necesitan LocalStack: firma alterada, clave incorrecta y timestamp de una hora.
 
 ```bash
-VULCANO_RUN_LOCALSTACK_TESTS=1 .venv/bin/pytest -m localstack
+.venv/bin/pytest -v \
+  tests/test_chaos.py::test_altered_signed_body_is_rejected_without_enqueue \
+  tests/test_chaos.py::test_wrong_signing_key_is_rejected_without_enqueue \
+  tests/test_chaos.py::test_one_hour_stale_signature_is_rejected_without_enqueue
 ```
 
-Incluyen firma alterada, clave incorrecta, timestamp de una hora, mensajes venenosos y llegada a la DLQ, además de validación JSON UTC y descompresión Gzip. Si se opta por ejecutar las pruebas LocalStack y el servicio no está disponible, la prueba debe fallar visiblemente; no se silencian errores.
+Resultado esperado: `3 passed`. En los tres casos el receptor responde `401` y no publica en SQS.
+
+La excepción interna `WebhookTimestampError` se verifica directamente con:
+
+```bash
+.venv/bin/pytest -v tests/test_webhook_crypto.py::test_rejects_old_and_future_timestamps
+```
+
+Resultado esperado: `2 passed`.
+
+Para comprobar que una firma inválida y un timestamp vencido no se distinguen desde afuera:
+
+```bash
+.venv/bin/pytest -v tests/test_webhook_receiver.py::test_invalid_signature_and_stale_timestamp_responses_are_identical
+```
+
+Resultado esperado: `1 passed`.
+
+### ☠️ Mensaje venenoso y DLQ
+
+La prueba de DLQ es opt-in y requiere LocalStack. Si no lo tenés corriendo, podés levantarlo con Docker:
+
+```bash
+docker run --rm -d --name vulcano-localstack \
+  -p 4566:4566 \
+  -e SERVICES=sqs \
+  localstack/localstack:latest
+
+curl -fsS http://localhost:4566/_localstack/health
+```
+
+Asegurate de tener exportadas las variables de `.env` (`set -a; . ./.env; set +a`). La prueba usa `VULCANO_WEBHOOK_SECRET`, `VULCANO_SQS_ENDPOINT_URL` y credenciales `test/test`; no hace falta ejecutar `scripts/localstack_bootstrap.sh` porque el fixture crea colas aisladas.
+
+```bash
+VULCANO_RUN_LOCALSTACK_TESTS=1 .venv/bin/pytest -v -m localstack \
+  tests/test_chaos.py::test_poison_sqs_message_is_left_for_localstack_dlq_redrive
+```
+
+Resultado esperado con LocalStack activo: `1 passed`. El fixture usa `maxReceiveCount=1` y `visibility_timeout=0`; el mensaje inválido no se borra y SQS lo deriva a la DLQ. Si LocalStack no está disponible, la prueba falla visiblemente; no se silencia el error.
+
+### 🔍 Validación forense
+
+```bash
+.venv/bin/pytest -v tests/test_forensic_log.py
+```
+
+Resultado esperado: `3 passed`. La suite descomprime el `.log.gz`, parsea el JSON y valida:
+
+- timestamp ISO 8601 UTC;
+- `TraceId`, `MessageId` y `WebhookId`;
+- el campo literal `X-Webhook-Signature` con `present`/`absent`;
+- `signature_header_present` y `signature_valid`;
+- la excepción anidada sin filtrar mensajes ni trazas;
+- que el valor de la firma, el secreto y el body crudo no aparezcan;
+- los defaults de rotación: 2 MiB y 3 respaldos.
+
+<details>
+<summary>Ver demo en vivo del archivo <code>.log.gz</code></summary>
+
+```bash
+PYTHONPATH=src .venv/bin/python - <<'PY'
+import gzip
+import json
+import logging
+import tempfile
+from pathlib import Path
+
+from vulcano_telemetry.logging_engine import configure_logging
+
+log_path = Path(tempfile.mkdtemp()) / "defense.log"
+logger = logging.getLogger("defense-forensic")
+runtime = configure_logging(
+    str(log_path), max_bytes=1, backup_count=3, logger=logger
+)
+try:
+    logger.error(
+        "delivery receipt failed",
+        extra={
+            "event": "delivery_receipt_failed",
+            "TraceId": "trace-defense",
+            "MessageId": "message-defense",
+            "WebhookId": "webhook-defense",
+            "signature_header_present": True,
+            "signature_valid": False,
+        },
+    )
+    logger.info("force rotation", extra={"event": "rotation_triggered"})
+finally:
+    runtime.close()
+
+archive_path = log_path.with_name(log_path.name + ".1.gz")
+with gzip.open(archive_path, "rt", encoding="utf-8") as archive:
+    record = json.loads(archive.readline())
+
+print("Archivo:", archive_path)
+print("Timestamp UTC:", record["timestamp"])
+print("TraceId:", record["TraceId"])
+print("MessageId:", record["MessageId"])
+print("X-Webhook-Signature:", record["X-Webhook-Signature"])
+print("signature_valid:", record["signature_valid"])
+PY
+```
+
+Salida esperada:
+
+```text
+Archivo: /tmp/.../defense.log.1.gz
+Timestamp UTC: 2026-...Z
+TraceId: trace-defense
+MessageId: message-defense
+X-Webhook-Signature: present
+signature_valid: False
+```
+
+</details>
+
+### ✅ Resumen de resultados
+
+| Comando | Resultado esperado |
+|---|---|
+| `ruff check src tests` | `All checks passed!` |
+| `pytest -q -m "not localstack"` | `110 passed, 3 deselected` |
+| Caos offline (3 tests) | `3 passed` |
+| `test_rejects_old_and_future_timestamps` | `2 passed` |
+| Test anti-oráculo | `1 passed` |
+| DLQ con LocalStack | `1 passed` |
+| `tests/test_forensic_log.py` | `3 passed` |
 
 ## 🧪 Roles de calidad y caos
 
@@ -243,6 +378,7 @@ Incluyen firma alterada, clave incorrecta, timestamp de una hora, mensajes venen
 - Descomprime `.log.gz` y valida timestamp UTC, `TraceId`, `MessageId`, `WebhookId`, `signature_header_present`, `signature_valid` y la presencia de `X-Webhook-Signature` (`present`/`absent`).
 - Confirma que el valor de `X-Webhook-Signature`, el secreto y el body crudo no aparecen en el log.
 - La consigna permite responder `401` o `403` para firma inválida o timestamp vencido; este contrato eligió `401` para ambos casos.
+- Los comandos exactos para reproducir estos escenarios están en [Pruebas y reproducción](#-pruebas-y-reproducción).
 
 ## ✅ Cumplimiento de consigna (§3)
 
