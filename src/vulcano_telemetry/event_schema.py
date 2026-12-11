@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from .exceptions import CorruptedMessageError
@@ -70,6 +71,19 @@ def parse_event(raw_body: bytes | str) -> Event:
     event_id = _validate_text_field(envelope, "event_id", 256)
     event_type = _validate_text_field(envelope, "event_type", 256)
     occurred_at = _validate_text_field(envelope, "occurred_at", 128)
+    try:
+        parsed_occurred_at = datetime.fromisoformat(occurred_at)
+    except ValueError as err:
+        raise CorruptedMessageError(
+            "El campo 'occurred_at' del evento debe ser una fecha ISO-8601 "
+            "con zona horaria"
+        ) from err
+    if parsed_occurred_at.tzinfo is None:
+        raise CorruptedMessageError(
+            "El campo 'occurred_at' del evento debe ser una fecha ISO-8601 "
+            "con zona horaria"
+        )
+
     trace_id = _validate_text_field(envelope, "trace_id", 128)
     if _SAFE_TRACE_ID.fullmatch(trace_id) is None:
         raise CorruptedMessageError(

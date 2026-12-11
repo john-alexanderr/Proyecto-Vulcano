@@ -5,6 +5,7 @@ import pytest
 from vulcano_telemetry.event_schema import parse_event
 from vulcano_telemetry.exceptions import (
     ConfigurationError,
+    CorruptedMessageError,
     EventValidationError,
 )
 from vulcano_telemetry.sanitizer import (
@@ -29,16 +30,49 @@ def test_event_validation_preserves_all_required_metadata(event_body: bytes) -> 
 
 
 @pytest.mark.parametrize(
+    "occurred_at",
+    [
+        "2026-01-02T03:04:05Z",
+        "2026-01-02T03:04:05+00:00",
+        "2026-01-02T03:04:05-03:00",
+    ],
+)
+def test_accepts_iso8601_occurred_at_with_timezone(
+    event_body: bytes, occurred_at: str
+) -> None:
+    body = event_body.replace(b"2026-01-02T03:04:05Z", occurred_at.encode("ascii"))
+
+    assert parse_event(body).occurred_at == occurred_at
+
+
+@pytest.mark.parametrize(
+    "occurred_at",
+    [
+        "2026-01-02T03:04:05",
+        "now",
+        "2026-13-45T99:99:99Z",
+    ],
+)
+def test_rejects_occurred_at_without_valid_iso8601_timezone(
+    event_body: bytes, occurred_at: str
+) -> None:
+    body = event_body.replace(b"2026-01-02T03:04:05Z", occurred_at.encode("ascii"))
+
+    with pytest.raises(CorruptedMessageError, match="occurred_at"):
+        parse_event(body)
+
+
+@pytest.mark.parametrize(
     "body",
     [
         b"not-json",
         b"\xff",
         b"[]",
-        b'{"event_id":"evt-1","event_type":"x","occurred_at":"now",'
+        b'{"event_id":"evt-1","event_type":"x","occurred_at":"2026-01-02T03:04:05Z",'
         b'"trace_id":"trace-1"}',
-        b'{"event_id":"evt-1","event_type":"x","occurred_at":"now",'
+        b'{"event_id":"evt-1","event_type":"x","occurred_at":"2026-01-02T03:04:05Z",'
         b'"trace_id":"bad trace","payload":null}',
-        b'{"event_id":"evt-1","event_type":"x","occurred_at":"now",'
+        b'{"event_id":"evt-1","event_type":"x","occurred_at":"2026-01-02T03:04:05Z",'
         b'"trace_id":"trace-1","payload":NaN}',
     ],
 )
